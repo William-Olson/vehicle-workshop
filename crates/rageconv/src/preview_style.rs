@@ -305,6 +305,7 @@ fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
 /// Resolved paint choices shared by the gallery and embedded conversion.
 #[derive(Clone, Default)]
 pub struct LocalFinish {
+    pub factory_pair: Option<[[u8; 3]; 2]>,
     pub liveries: std::collections::HashMap<usize, String>,
     pub matte: std::collections::HashSet<usize>,
 }
@@ -332,6 +333,94 @@ fn factory_livery(folder: &Path, model: &str) -> Option<usize> {
         .then_some(slot)
 }
 
+// Palette selector 7 modulates the dashboard texture. A varying or
+// missing sixth index is ambiguous, so leave the supplied texture alone.
+pub fn dashboard_paint(folder: &Path, model: &str) -> Option<[u8; 3]> {
+    let row = model_entry(folder, "carvariations.meta", model)?;
+    let mut colours = row.findall("colors/Item").into_iter().map(|item| {
+        let text = item.findtext("indices", "").replace(',', " ");
+        let id = text.split_whitespace().nth(5)?.parse::<usize>().ok()?;
+        let (r, g, b) = hex_rgb(COLORS.get(id)?);
+        Some([r, g, b])
+    });
+    let first = colours.next()??;
+    colours.all(|other| other == Some(first)).then_some(first)
+}
+
+pub fn mesh_tint(s: &crate::ir::Shader, secondary: Option<[u8; 3]>, dash: Option<[u8; 3]>) -> Option<[u8; 3]> {
+    if secondary_mesh(s) {
+        return secondary;
+    }
+    if s.name.as_deref() == Some("vehicle_mesh") && s.params.iter().any(|p| {
+        p.name.as_deref() == Some("matDiffuseColor")
+            && p.value.as_nd().is_some_and(|v| v.as_f64_vec().starts_with(&[2., 7., 7.]))
+    }) {
+        return dash;
+    }
+    None
+}
+
+// Some paint4 packs offer a blank placeholder followed by optional
+// stripes. Select a complete, enabled factory combination in source order.
+// Preserve authored defaults, explicit Workshop choices and opaque skins.
+fn optional_artwork(
+    folder: &Path,
+    model: &str,
+    drawable: &crate::ir::Drawable,
+    assets: &std::collections::HashMap<String, crate::ir::Texture>,
+) -> Option<LocalFinish> {
+    let mut panels = Vec::new();
+    for (i, s) in drawable.shaders.iter().enumerate() {
+        if s.name.as_deref() != Some("vehicle_paint4") { continue; }
+        let param = |key: &str| s.params.iter().find(|p| p.name.as_deref() == Some(key));
+        if !param("matDiffuseColor")?.value.as_nd()?.as_f64_vec().starts_with(&[2., 1., 1.]) { continue; }
+        let base = param("DiffuseSampler")?.value.get("name")?.as_str()?.to_lowercase();
+        if base != "vehicle_generic_smallspecmap" || assets.contains_key(&base) { return None; }
+        let sign = param("DiffuseSampler2")?.value.get("name")?.as_str()?.to_lowercase();
+        panels.push((i, sign.strip_suffix("_sign_1")?.to_string()));
+    }
+    let prefix = &panels.first()?.1;
+    if panels.iter().any(|(_, p)| p != prefix) { return None; }
+    let vehicle = model_entry(folder, "vehicles.meta", model)?;
+    if !vehicle.findtext("type", "").trim().eq_ignore_ascii_case("VEHICLE_TYPE_CAR")
+        || !vehicle.findtext("flags", "").split_whitespace().any(|f| f == "FLAG_HAS_LIVERY") {
+        return None;
+    }
+    let coverage = |tex: &crate::ir::Texture| {
+        let data = crate::textures::decode::decode_rgba(tex.mips.first()?, tex.width as usize,
+            tex.height as usize, tex.dxgi_format).ok()?.data;
+        let alpha = data.chunks_exact(4).map(|p| p[3]);
+        Some((alpha.clone().min()?, alpha.max()?))
+    };
+    let blank = assets.get(&format!("{prefix}_sign_1"))?;
+    if blank.width.max(blank.height) > 64 || coverage(blank)? != (0, 0) { return None; }
+    let row = model_entry(folder, "carvariations.meta", model)?;
+    let items = row.findall("colors/Item");
+    if items.len() < 2 { return None; }
+    let mut checked = std::collections::HashSet::new();
+    for item in items {
+        let ids = item.findtext("indices", "").replace(',', " ");
+        let mut ids = ids.split_whitespace();
+        let mut next = || {
+            let (r, g, b) = hex_rgb(COLORS.get(ids.next()?.parse::<usize>().ok()?)?);
+            Some([r, g, b])
+        };
+        let (Some(primary), Some(secondary)) = (next(), next()) else { continue };
+        for (i, flag) in item.findall("liveries/Item").into_iter().enumerate().skip(1) {
+            if flag.get("value") != Some("true") || !checked.insert(i) { continue; }
+            let name = format!("{prefix}_sign_{}", i + 1);
+            let Some(tex) = assets.get(&name) else { continue };
+            if tex.width.max(tex.height) > 4096 || !matches!(coverage(tex), Some((0, 255))) { continue; }
+            return Some(LocalFinish {
+                liveries: panels.iter().map(|(index, _)| (*index, name.clone())).collect(),
+                factory_pair: Some([primary, secondary]),
+                ..Default::default()
+            });
+        }
+    }
+    None
+}
+
 pub fn local_finish(
     folder: &Path,
     model: &str,
@@ -343,14 +432,14 @@ pub fn local_finish(
         Some(row) => (single_livery(&row), row.findtext("matte", "").trim().to_lowercase()),
         None => match factory_livery(folder, model) {
             Some(slot) => (Some(slot), String::new()),
-            None => return finish,
+            None => return optional_artwork(folder, model, drawable, assets).unwrap_or_default(),
         },
     };
     for (i, shader) in drawable.shaders.iter().enumerate() {
         let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
         let sampler = |key| param(key)?.value.get("name")?.as_str().map(str::to_lowercase);
         match (shader.name.as_deref(), number) {
-            (Some("vehicle_paint3"), Some(slot)) if param("matDiffuseColor")
+            (Some("vehicle_paint3" | "vehicle_paint4"), Some(slot)) if param("matDiffuseColor")
                 .and_then(|p| p.value.as_nd())
                 .is_some_and(|v| v.as_f64_vec().starts_with(&[2., 1., 1.])) =>
             {
@@ -442,6 +531,54 @@ pub fn first_primary(folder: &Path, model: &str) -> Option<[u8; 3]> {
     let id = indices.split_whitespace().next()?.parse::<usize>().ok()?;
     let (r, g, b) = hex_rgb(COLORS.get(id)?);
     Some([r, g, b])
+}
+
+#[test]
+fn blank_paint4_selects_a_matching_pair_and_respects_palette_slots() {
+    use crate::ir::{Drawable, Shader, ShaderParam, Texture};
+    use crate::value::{Dict, NdArray, Value};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let write = |file: &str, data: &str| std::fs::write(folder.join(file),
+        format!("<root><Item><modelName>car</modelName>{data}</Item></root>")).unwrap();
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type><flags>FLAG_HAS_LIVERY</flags>");
+    let rows = |id| format!(r#"<colors><Item><indices>0 1 0 5 111 2</indices></Item>
+        <Item><indices>27 18 0 5 111 {id}</indices><liveries>
+        <Item value="true"/><Item value="true"/></liveries></Item></colors>"#);
+    write("carvariations.meta", &rows(2));
+    let sampler = |key: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ShaderParam { name: Some(key.into()), value: Value::Dict(fields), ..Default::default() }
+    };
+    let selector = |id| ShaderParam {
+        name: Some("matDiffuseColor".into()),
+        value: Value::Nd(NdArray::from_f32(vec![3], &[2., id, id])),
+        ..Default::default()
+    };
+    let mut d = Drawable::default();
+    d.shaders.push(Shader {
+        name: Some("vehicle_paint4".into()),
+        params: vec![sampler("DiffuseSampler", "vehicle_generic_smallspecmap"),
+            sampler("DiffuseSampler2", "Car_sign_1"), selector(1.)],
+        ..Default::default()
+    });
+    let image = |alpha| Texture { width: 2, height: 1, dxgi_format: 28,
+        mips: vec![vec![0, 0, 0, 0, 255, 255, 255, alpha]], ..Default::default() };
+    let mut assets = std::collections::HashMap::from([("car_sign_1".into(), image(0))]);
+    assert!(local_finish(folder, "car", &d, &assets).liveries.is_empty());
+    assets.insert("car_sign_2".into(), image(255));
+    let choice = local_finish(folder, "car", &d, &assets);
+    assert_eq!(choice.factory_pair, Some([[192, 14, 26], [140, 144, 149]]));
+    assert_eq!(choice.liveries[&0], "car_sign_2");
+    assets.insert("car_sign_1".into(), image(1));
+    assert!(local_finish(folder, "car", &d, &assets).liveries.is_empty());
+    let dash = dashboard_paint(folder, "car");
+    let mesh = |id| Shader { name: Some("vehicle_mesh".into()), params: vec![selector(id)], ..Default::default() };
+    assert_eq!(mesh_tint(&mesh(7.), None, dash), Some([50, 56, 61]));
+    assert_eq!(mesh_tint(&mesh(6.), None, dash), None);
+    write("carvariations.meta", &rows(0));
+    assert_eq!(dashboard_paint(folder, "car"), None);
 }
 
 fn fixed_colours(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 3]> {

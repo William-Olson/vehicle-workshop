@@ -73,8 +73,8 @@ fn material(
                 Some(&supplied),
                 &selector,
             ));
-    let glass = key.contains("glass")
-        && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied));
+    let glass = rageconv::materials::mapping::flake_lens(s, assets)
+        || (key.contains("glass") && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied)));
     let secondary = s.params.iter().any(|p| {
         p.name.as_deref() == Some("matDiffuseColor")
             && p.value
@@ -85,7 +85,8 @@ fn material(
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
     use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
     let trim = shared_black_trim(s, assets);
-    let chrome = trim == Some(TrimFinish::Chrome) || !paint
+    let chrome = rageconv::materials::mapping::polished_hardware(s, assets)
+        || trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -699,9 +700,15 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let local = style::local_finish(folder, model, d, &assets);
-    let paints = style::paints(folder, model, None, &names);
+    let paints = if let Some([p, s]) = local.factory_pair {
+        let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
+        (hex(p), hex(s))
+    } else {
+        style::paints(folder, model, None, &names)
+    };
+    let dashboard = style::dashboard_paint(folder, model);
     let pearl = style::car_pearl(folder, model);
-    let secondary = style::fixed_car_paints(folder, model)[1];
+    let secondary = local.factory_pair.map(|p| p[1]).or_else(|| style::fixed_car_paints(folder, model)[1]);
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
     let mats: Vec<_> = d
         .shaders
@@ -717,9 +724,15 @@ pub fn run(folder: &Path) -> Result<()> {
             }
             let layer = local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
-            if style::secondary_mesh(s) {
-                if let (Some(tint), Some((_, _, data))) = (secondary, &mut m.tex) {
+            if let Some(tint) = style::mesh_tint(s, secondary, dashboard) {
+                if let Some((_, _, data)) = &mut m.tex {
                     style::tint_secondary(data, tint);
+                } else if style::secondary_mesh(s) && s.params.iter().any(|p| {
+                    p.name.as_deref() == Some("DiffuseSampler")
+                        && p.value.get("name").and_then(|v| v.as_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_smallspecmap"))
+                }) {
+                    m.color = tint.map(f32::from);
                 }
             }
             if !assets.contains_key("vehicle_generic_smallspecmap") && m.tex.is_some() {

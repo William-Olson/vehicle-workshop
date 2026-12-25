@@ -436,6 +436,7 @@ pub struct PrepareOptions {
     pub tank: bool,
     pub primary_color: Option<[u8; 3]>,
     pub pearl: Option<[u8; 3]>,
+    pub dashboard: Option<[u8; 3]>,
     pub secondary_trim: Option<[u8; 3]>,
     pub bike_paint: Option<[u8; 3]>,
     pub paint_layers: HashMap<usize, String>,
@@ -1456,16 +1457,29 @@ pub fn materials_and_geometry(
             .and_then(|s| mapping::shared_black_trim(s, assets?));
         let source = d5.shaders.get(index);
         let plate = source.is_some_and(|s| s.name.as_deref() == Some("vehicle_licenseplate"));
-        let trim = source.filter(|s| crate::preview_style::secondary_mesh(s)).and_then(|s| {
-            let paint = o.secondary_trim?;
+        let trim = source.and_then(|s| {
+            let paint = crate::preview_style::mesh_tint(s, o.secondary_trim, o.dashboard)?;
             o.finish_namespace.as_ref()?;
             let diffuse = s.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
                 .value.get("name")?.as_str()?.to_lowercase();
-            let tex = assets?.get(&diffuse)?;
-            (!tex.mips.is_empty() && tex.depth <= 1).then_some((diffuse, paint))
+            let assets = assets?;
+            // A secondary panel can use a shared placeholder for colour
+            // while supplying a real gloss map. Keep both on one material.
+            if diffuse == "vehicle_generic_smallspecmap" && !assets.contains_key(&diffuse)
+                && crate::preview_style::secondary_mesh(s)
+                && s.params.iter().any(|p| p.name.as_deref() == Some("SpecSampler")
+                    && p.value.get("name").and_then(Value::as_str)
+                        .is_some_and(|n| assets.contains_key(&n.to_lowercase())))
+            {
+                return Some((None, paint));
+            }
+            let tex = assets.get(&diffuse)?;
+            (!tex.mips.is_empty() && tex.depth <= 1).then_some((Some(diffuse), paint))
         });
         let finish = if trim.is_some() || plate || o.matte_trim.contains(&index) {
             Some(mapping::TrimFinish::Textured)
+        } else if source.zip(assets).is_some_and(|(s, a)| mapping::polished_hardware(s, a)) {
+            Some(mapping::TrimFinish::Chrome)
         } else {
             shared_trim
         };
@@ -1688,25 +1702,32 @@ pub fn materials_and_geometry(
         }
         if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets.filter(|_| !custom && !chrome)) {
             if let Some((diffuse, paint)) = trim.filter(|_| plan.target.as_deref() == Some("standard_vehicle")) {
-                crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, &diffuse, paint,
-                    crate::materials::finish::ColourOp::Tint)?;
+                if let Some(diffuse) = diffuse {
+                    crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, &diffuse, paint,
+                        crate::materials::finish::ColourOp::Tint)?;
+                    plan.approximations.push(format!("Tinted {diffuse} with factory colour {paint:?}"));
+                } else {
+                    crate::materials::finish::bind_colour(&mut mat, namespace, assets, finishes, paint, "secondary")?;
+                    extras.set("secondary_panel", true);
+                    plan.approximations.push(format!("Factory secondary {paint:?} with supplied gloss"));
+                }
                 white_modulation.insert(here);
-                plan.approximations.push(format!("Tinted {diffuse} with factory secondary {paint:?}"));
             }
             if let Some(power) = source.and_then(|s| crate::preview_style::wheel_reflection(s, &d5.shaders)) {
                 extras.set("wheel_reflection", power as f64);
             }
             if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
                 if plan.target.as_deref() == Some("standard_vehicle") {
-                    if plan.v_shader == "vehicle_paint3" {
+                    if matches!(plan.v_shader.as_str(), "vehicle_paint3" | "vehicle_paint4") {
                         if let Some(pearl) = source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)) {
                             paint = crate::materials::finish::pearl_base(&mut plan, assets, paint, pearl, &mut extras);
                         }
                     }
-                    crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, layer, paint,
-                        crate::materials::finish::ColourOp::Overlay)?;
+                    use crate::materials::finish::ColourOp;
+                    let op = if plan.v_shader == "vehicle_paint4" { ColourOp::OverlayPaint4 } else { ColourOp::Overlay };
+                    crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, layer, paint, op)?;
                     white_modulation.insert(here);
-                    let uv = if plan.v_shader == "vehicle_paint3" {
+                    let uv = if matches!(plan.v_shader.as_str(), "vehicle_paint3" | "vehicle_paint4") {
                         livery_uv.insert(here);
                         1
                     } else {
@@ -1716,6 +1737,10 @@ pub fn materials_and_geometry(
                 }
             }
             if let Some(source) = source {
+                if plan.target.as_deref() == Some("standard_vehicle_alpha") && mapping::flake_lens(source, assets) {
+                    mat.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat lens normal", Some(0x89AE2DD8))?;
+                    plan.approximations.push("Flattened flake normal on translucent lens".into());
+                }
                 crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
             }
             crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
@@ -1784,7 +1809,7 @@ pub fn materials_and_geometry(
         if two_lyr && (chrome || chrome_base) {
             mapping::_panel_defaults(&mut mat)?;
             extras.set("explicit_chrome", true);
-            let reason = if chrome { "reflective black trim" } else { "shared chrome swatch" };
+            let reason = if chrome { "reflective trim" } else { "shared chrome swatch" };
             report.add("approximation", "materials", format!("shader {here}: {reason} mapped to preset 11"));
         }
         shaders.push(Shader {

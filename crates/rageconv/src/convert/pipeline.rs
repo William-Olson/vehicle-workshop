@@ -994,7 +994,18 @@ fn convert_level(
     let aircraft = crate::preview_style::aircraft(folder, &model, &bone_names);
     let fixed_wing = aircraft && bone_names.iter().any(|b| b == "wing_l")
         && bone_names.iter().any(|b| b == "wing_r");
-    let [primary, secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
+    let mut assets: std::collections::HashMap<String, crate::ir::Texture> = std::collections::HashMap::new();
+    for tx in &texs {
+        assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
+    }
+    let local = if o.textures == "embedded" && o.name.is_some() {
+        crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets)
+    } else {
+        Default::default()
+    };
+    let source_count = texs.len();
+    let [primary, secondary_paint] = local.factory_pair.map(|pair| pair.map(Some))
+        .unwrap_or_else(|| crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft));
     let mut bake = |[r, g, b]: [u8; 3]| {
         let name = format!("rvc_paint_{r:02x}{g:02x}{b:02x}");
         let hash = crate::hashes::joaat(&name) as i64;
@@ -1046,8 +1057,7 @@ fn convert_level(
         Value::Dict(d)
     });
     let lowercase_keys: std::collections::HashSet<String> = keys.iter().map(|(k, _)| k.to_lowercase()).collect();
-    let mut assets: std::collections::HashMap<String, crate::ir::Texture> = std::collections::HashMap::new();
-    for tx in &texs {
+    for tx in &texs[source_count..] {
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
     let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
@@ -1066,11 +1076,6 @@ fn convert_level(
             report.add("approximation", "geometry", format!("Omitted {removed} duplicate faces under painted panels"));
         }
     }
-    let local = if o.textures == "embedded" && o.name.is_some() {
-        crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets)
-    } else {
-        Default::default()
-    };
     if primary.or(bike_paint).is_some() {
         paint_layers.extend(local.liveries);
     }
@@ -1112,6 +1117,7 @@ fn convert_level(
         texture_assets: Some(assets),
         primary_color: primary,
         pearl: crate::preview_style::car_pearl(folder, &model),
+        dashboard: crate::preview_style::dashboard_paint(folder, &model),
         secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
         bike_paint,
         paint_layers,
@@ -1386,8 +1392,11 @@ pub fn convert_levels(
     } else { (None, Default::default()) };
     let mut levels = BodyLevels::default();
     let (high, mid) = (&plan[0], &plan[1]);
+    // Opt-in test: allow a detailed near mesh even when the authored middle
+    // slots differ. Keep the usual rig, texture and triangle-count checks.
+    let test_near = option_env!("RAGECONV_TEST_NEAR_HI") == Some("1");
     if base.plate.is_none() && high.source != mid.source && level_suffix(&mid.source).is_empty()
-        && matches!(mid.lods.as_slice(), [a, b] if a == b)
+        && matches!(mid.lods.as_slice(), [a, b] if a == b || test_near)
     {
         levels.near = Some((high.source.clone(), high.lods[0]));
     }
