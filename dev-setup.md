@@ -16,10 +16,10 @@ The repository has two Cargo projects. The root workspace builds the converter (
 - Microsoft Edge WebView2 Runtime and Microsoft Visual C++ x64 runtime to run the app.
 - For the portable ZIP, also install PowerShell 7.2+ (`pwsh`) and Git LFS. In Visual Studio Installer, select **C++ CMake tools for Windows** for CMake (3.24+), CTest and Ninja. The packaging script looks for Visual Studio's copy if CMake or CTest is missing from `PATH`.
 
-Open a new PowerShell window after installing the tools. Use PowerShell 7 for packaging. Start each section at the repository root. If you use HTTPS for GitHub, substitute `https://github.com/William-Olson/vehicle-workshop.git` in the clone command.
+Open a new PowerShell window after installing the tools. Use PowerShell 7 for packaging. Start each section at the repository root.
 
 ```powershell
-git clone git@github.com:William-Olson/vehicle-workshop.git
+git clone https://github.com/joe85/vehicle-workshop.git
 Set-Location vehicle-workshop
 rustup show active-toolchain
 node --version
