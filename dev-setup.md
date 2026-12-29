@@ -5,6 +5,7 @@ The repository has two Cargo projects. The root workspace builds the converter (
 | Goal | Start here | Output |
 | --- | --- | --- |
 | Develop with live reload | [Development](#development) | `workshop\src-tauri\target\debug\vehicle-workshop.exe` |
+| Debug the desktop app in RustRover | [RustRover](#rustrover) | Same debug executable with the frontend embedded |
 | Run the desktop app without a dev server | [Local release](#local-release) | `workshop\src-tauri\target\release\vehicle-workshop.exe` |
 | Distribute a complete build | [Portable ZIP](#portable-zip) | `work\latest\vehicle-workshop.exe` and a ZIP under `work\dist` |
 
@@ -15,10 +16,10 @@ The repository has two Cargo projects. The root workspace builds the converter (
 - Microsoft Edge WebView2 Runtime and Microsoft Visual C++ x64 runtime to run the app.
 - For the portable ZIP, also install PowerShell 7.2+ (`pwsh`) and Git LFS. In Visual Studio Installer, select **C++ CMake tools for Windows** for CMake (3.24+), CTest and Ninja. The packaging script looks for Visual Studio's copy if CMake or CTest is missing from `PATH`.
 
-Open a new PowerShell window after installing the tools. Use PowerShell 7 for packaging. Start each section at the repository root.
+Open a new PowerShell window after installing the tools. Use PowerShell 7 for packaging. Start each section at the repository root. If you use HTTPS for GitHub, substitute `https://github.com/William-Olson/vehicle-workshop.git` in the clone command.
 
 ```powershell
-git clone https://github.com/joe85/vehicle-workshop.git
+git clone git@github.com:William-Olson/vehicle-workshop.git
 Set-Location vehicle-workshop
 rustup show active-toolchain
 node --version
@@ -48,7 +49,17 @@ cargo build --profile dev --locked
 cargo build --profile dev --locked --manifest-path workshop/src-tauri/Cargo.toml
 ```
 
-The debug app expects Vite to be running. If you launch the debug EXE directly, start `npm.cmd run dev` in `workshop` first.
+The default debug build expects Vite to be running. If you launch that EXE directly, start `npm.cmd run dev` in `workshop` first.
+
+## RustRover
+
+1. Open the repository root in RustRover. If the Cargo tool window only lists the converter, attach `workshop/src-tauri/Cargo.toml` as a second Cargo project.
+2. Select Node.js 22 and npm as the project's Node runtime and package manager. Install the frontend dependencies once from the repository root with `npm.cmd --prefix workshop ci --no-audit --no-fund`. Repeat after changes to the npm lockfile.
+3. Select [Vehicle Workshop](.run/Vehicle%20Workshop.run.xml) in the Run/Debug menu. Set a breakpoint in `main` in `workshop/src-tauri/src/main.rs` and choose **Debug**, or choose **Run** to launch normally.
+
+The npm task runs `build:desktop-deps` before Cargo builds the debug app. It updates the release converter and builds the frontend. Tauri embeds the UI with `tauri/custom-protocol`, so you can debug without starting Vite. Restart the configuration to pick up frontend edits. For live reload, use [Development](#development).
+
+RustRover attaches to the desktop process. The converter runs in a separate process, so breakpoints in `crates/rageconv` need a separate debug session.
 
 ## Local release
 
