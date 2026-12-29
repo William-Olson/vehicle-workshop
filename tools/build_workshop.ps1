@@ -1,3 +1,4 @@
+#requires -Version 7.2
 [CmdletBinding()]
 param([switch]$SkipNpmInstall, [string]$CyclesDirectory, [switch]$SkipLatest)
 $ErrorActionPreference = 'Stop'
@@ -7,9 +8,20 @@ function Invoke-WorkshopBuildStep {
     if ($LASTEXITCODE -ne 0) { throw "$Program $Arguments failed ($LASTEXITCODE)" }
 }
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$previousPath = $env:Path
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     $root = (Get-Location).Path
+    # The VS installer supplies CMake and CTest without adding them to PATH.
+    if (!(Get-Command cmake.exe -ErrorAction SilentlyContinue) -or !(Get-Command ctest.exe -ErrorAction SilentlyContinue)) {
+        $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+        $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath
+        $bin = "$vs/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin"
+        if (!$vs -or !(Test-Path "$bin/cmake.exe") -or !(Test-Path "$bin/ctest.exe")) {
+            throw 'Install C++ CMake tools for Windows in Visual Studio Installer or add CMake 3.24+ and CTest to PATH.'
+        }
+        $env:Path = "$bin;$env:Path"
+    }
     # Keep developer home paths out of distributed Rust panic messages and PE debug directories.
     $flags = @("--remap-path-prefix=$env:USERPROFILE=~", '-Clink-arg=/PDBALTPATH:%_PDB%')
     if ($previousFlags) { $flags = @($previousFlags) + $flags }
@@ -98,4 +110,8 @@ try {
     }
     Write-Host "Workshop app: $latest/vehicle-workshop.exe"
     Write-Output $zip
-} finally { $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags; Pop-Location }
+} finally {
+    $env:Path = $previousPath
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    Pop-Location
+}
