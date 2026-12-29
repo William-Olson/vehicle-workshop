@@ -1113,7 +1113,7 @@ fn convert_level(
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
     let local = if o.textures == "embedded" && o.name.is_some() {
-        crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets)
+        crate::preview_style::selected_finish(folder, &model, &g5.fragment.drawable, &assets, o.livery.as_deref())
     } else {
         Default::default()
     };
@@ -1254,6 +1254,7 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        livery_bindings: local.bindings,
         livery: o.livery.clone(),
         livery_paintable: o.livery_paintable,
         livery_bg: o.livery_bg.or_else(|| {

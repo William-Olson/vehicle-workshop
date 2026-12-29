@@ -127,9 +127,8 @@ fn material_with(
     // without a _sign_ name. Keep supplied bases, masks and swatches intact.
     let overlay = if paint {
         let second = sampler("DiffuseSampler2");
-        if second.contains("_sign_")
-            || (key == "vehicle_paint4" && second == "blank"
-                && paint_layer == Some(rageconv::convert::mods::KIT_TEXTURE))
+        if rageconv::materials::mapping::sign_name(&second).is_some()
+            || (!second.is_empty() && paint_layer.is_some())
         {
             if paint_layer == Some("") {
                 None
@@ -147,6 +146,10 @@ fn material_with(
             decode(&second).filter(|(w, h, pixels)| {
                 *w >= 64 && *h >= 64 && rageconv::materials::mapping::is_colour_atlas(pixels)
             })
+        } else if key.starts_with("vehicle_paint") && !second.is_empty() {
+            decode(&second).filter(|(_, _, pixels)| {
+                rageconv::materials::mapping::unnumbered_artwork(s, &second, pixels)
+            })
         } else {
             None
         }
@@ -157,7 +160,7 @@ fn material_with(
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
     } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
-        if paint && overlay.is_none() && paint_layer.is_none() {
+        if paint && overlay.is_none() && paint_layer.is_none_or(str::is_empty) {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -803,7 +806,9 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
-    let local = style::local_finish(folder, model, d, &assets);
+    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
+    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
+    let local = style::selected_finish(folder, model, d, &assets, selected_livery.as_deref());
     let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
     let mut paints = if let Some([p, s]) = local.factory_pair {
         let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
@@ -826,8 +831,6 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
-    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
-    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
     let mats: Vec<_> = d
         .shaders
         .iter()
@@ -840,11 +843,17 @@ pub fn run(folder: &Path) -> Result<()> {
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
-            let layer = rageconv::convert::mods::kit_layer(d, s)
-                .or(selected_livery.as_deref())
-                .or_else(|| local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str));
+            let layer = local.bindings.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
-            if let Some(tint) = style::mesh_tint(s, secondary, dashboard) {
+            let tint = style::mesh_tint(s, secondary, dashboard);
+            let panel = m.tex.as_ref().filter(|_| m.uses_livery_uv).and_then(|(w,h,rgba)| {
+                rageconv::materials::livery::compose_panel(d, i, &assets, (*w,*h,rgba),
+                    tint.unwrap_or_else(|| m.color.map(|c| c as u8)))
+            });
+            if let Some(panel) = panel {
+                m.tex = Some(panel);
+                m.uses_livery_uv = false;
+            } else if let Some(tint) = tint {
                 if let Some((_, _, data)) = &mut m.tex {
                     style::tint_secondary(data, tint);
                 } else if style::secondary_mesh(s) && s.params.iter().any(|p| {

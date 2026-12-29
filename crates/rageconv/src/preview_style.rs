@@ -307,7 +307,82 @@ fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
 pub struct LocalFinish {
     pub factory_pair: Option<[[u8; 3]; 2]>,
     pub liveries: std::collections::HashMap<usize, String>,
+    /// Effective overrides for the second paint sampler. Empty means stock paint.
+    pub bindings: std::collections::HashMap<usize, String>,
     pub matte: std::collections::HashSet<usize>,
+}
+
+/// A factory flag enables numbered texture changes. It does not enable every
+/// texture in a second sampler. Keep unknown and incomplete metadata distinct
+/// from a slot explicitly disabled for every factory paint.
+fn factory_slots(folder: &Path, model: &str) -> Option<Vec<bool>> {
+    let vehicle = model_entry(folder, "vehicles.meta", model)?;
+    if !vehicle.findtext("flags", "").split_whitespace().any(|f| f == "FLAG_HAS_LIVERY")
+        || !vehicle.findtext("type", "").trim().eq_ignore_ascii_case("VEHICLE_TYPE_CAR")
+    {
+        return None;
+    }
+    let row = model_entry(folder, "carvariations.meta", model)?;
+    let mut enabled: Option<Vec<bool>> = None;
+    for colour in row.findall("colors/Item") {
+        let flags = colour.findall("liveries/Item");
+        if flags.is_empty() { return None; }
+        let slots = enabled.get_or_insert_with(|| vec![false; flags.len()]);
+        // Outside the common range we can't infer that a slot is disabled.
+        slots.truncate(flags.len());
+        for (slot, flag) in slots.iter_mut().zip(flags) {
+            *slot |= flag.get("value")?.parse::<bool>().ok()?;
+        }
+    }
+    enabled
+}
+
+/// Resolve once per drawable, before classifying opaque skins or baking paint.
+/// Mod-kit artwork has already been resolved from carcols.meta by convert::mods.
+pub fn selected_finish(
+    folder: &Path,
+    model: &str,
+    drawable: &crate::ir::Drawable,
+    assets: &std::collections::HashMap<String, crate::ir::Texture>,
+    selected: Option<&str>,
+) -> LocalFinish {
+    let mut finish = local_finish(folder, model, drawable, assets);
+    if selected.is_some() || drawable.extras.get("kit_livery").is_some() {
+        // A factory overlay baked later must not replace a manual choice or None.
+        finish.liveries.clear();
+        finish.factory_pair = None;
+    }
+    let slots = factory_slots(folder, model);
+    for (i, shader) in drawable.shaders.iter().enumerate() {
+        if !shader.name.as_deref().is_some_and(|s| s.starts_with("vehicle_paint")) { continue; }
+        let Some(second) = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler2"))
+            .and_then(|p| p.value.get("name")?.as_str()) else { continue };
+        if let Some(choice) = crate::convert::mods::kit_layer(drawable, shader).or(selected) {
+            finish.bindings.insert(i, choice.to_lowercase());
+            continue;
+        }
+        if let Some(choice) = finish.liveries.get(&i) {
+            finish.bindings.insert(i, choice.clone());
+            continue;
+        }
+        let name = second.to_lowercase();
+        if let Some((family, number)) = crate::materials::mapping::sign_name(&name) {
+            let Some(flags) = slots.as_ref() else { continue };
+            if number == 0 || flags.get(number as usize - 1) != Some(&false) { continue; }
+            let replacement = flags.iter().enumerate().filter(|(_, enabled)| **enabled)
+                .map(|(slot, _)| format!("{family}_sign_{}", slot + 1))
+                .find(|key| assets.get(key).is_some_and(|t| !t.mips.is_empty()));
+            finish.bindings.insert(i, replacement.unwrap_or_default());
+        } else if crate::materials::mapping::generic_v_texture(&name)
+            || slots.as_ref().is_some_and(|slots| !slots.contains(&true))
+                && shader.params.iter().any(|p| p.name.as_deref() == Some("DirtSampler")
+                    && p.value.get("name").and_then(|v| v.as_str()).is_some_and(|s| s.eq_ignore_ascii_case(second)))
+        {
+            // A mask reused for dirt isn't a factory wrap.
+            finish.bindings.insert(i, String::new());
+        }
+    }
+    finish
 }
 
 fn single_livery(row: &Element) -> Option<usize> {
@@ -463,6 +538,51 @@ pub fn local_finish(
 }
 
 #[test]
+fn livery_bindings_respect_factory_slots_manual_choices_and_kit_artwork() {
+    use crate::ir::{Drawable, Shader, ShaderParam, Texture};
+    use crate::value::{Dict, Value};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let write = |file: &str, body: &str| std::fs::write(folder.join(file),
+        format!("<root><Item><modelName>car</modelName>{body}</Item></root>")).unwrap();
+    let flag = "<type>VEHICLE_TYPE_CAR</type><flags>FLAG_HAS_LIVERY</flags>";
+    let flags = |a, b| write("carvariations.meta", &format!(
+        r#"<colors><Item><indices>34 6</indices><liveries><Item value="{a}"/><Item value="{b}"/></liveries></Item>
+        <Item><indices>6 6</indices><liveries><Item value="false"/><Item value="false"/></liveries></Item></colors>"#));
+    let sampler = |key: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ShaderParam { name: Some(key.into()), value: Value::Dict(fields), ..Default::default() }
+    };
+    let panel = |name| Shader {
+        name: Some("vehicle_paint3".into()),
+        params: vec![sampler("DiffuseSampler", "vehicle_generic_smallspecmap"),
+                     sampler("DiffuseSampler2", name), sampler("DirtSampler", "black")],
+        ..Default::default()
+    };
+    let mut d = Drawable::default();
+    d.shaders = vec![panel("black"), panel("Body_sign_1")];
+    let tex = Texture { width: 4, height: 4, dxgi_format: 28,
+        mips: vec![[0, 0, 0, 255].repeat(16)], ..Default::default() };
+    let assets = ["black", "body_sign_1", "body_sign_2"].into_iter()
+        .map(|key| (key.to_string(), tex.clone())).collect();
+    let resolve = |d: &Drawable, choice: Option<&str>| selected_finish(folder, "car", d, &assets, choice).bindings;
+    flags(false, false);
+    assert!(!resolve(&d, None).contains_key(&1)); // no matching vehicle flags
+    write("vehicles.meta", flag);
+    assert_eq!(resolve(&d, None)[&0], "");
+    assert_eq!(resolve(&d, None)[&1], "");
+    assert_eq!(resolve(&d, Some("Body_sign_1"))[&1], "body_sign_1");
+    flags(false, true);
+    assert_eq!(resolve(&d, None)[&1], "body_sign_2");
+    assert_eq!(resolve(&d, Some(""))[&1], "");
+    flags(true, true);
+    assert!(!resolve(&d, None).contains_key(&1));
+    d.extras.set("kit_livery", crate::convert::mods::KIT_TEXTURE);
+    assert_eq!(resolve(&d, Some(""))[&1], crate::convert::mods::KIT_TEXTURE);
+}
+
+#[test]
 fn local_finish_requires_one_available_livery_and_respects_supplied_specular() {
     use crate::ir::{Drawable, Shader, ShaderParam, Texture};
     use crate::value::{Dict, NdArray, Value};
@@ -571,6 +691,9 @@ fn blank_paint4_selects_a_matching_pair_and_respects_palette_slots() {
     let choice = local_finish(folder, "car", &d, &assets);
     assert_eq!(choice.factory_pair, Some([[192, 14, 26], [140, 144, 149]]));
     assert_eq!(choice.liveries[&0], "car_sign_2");
+    let stock = selected_finish(folder, "car", &d, &assets, Some(""));
+    assert!(stock.liveries.is_empty() && stock.factory_pair.is_none());
+    assert_eq!(stock.bindings[&0], "");
     assets.insert("car_sign_1".into(), image(1));
     assert!(local_finish(folder, "car", &d, &assets).liveries.is_empty());
     let dash = dashboard_paint(folder, "car");

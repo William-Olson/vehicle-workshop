@@ -457,6 +457,7 @@ pub struct PrepareOptions {
     pub finish_namespace: Option<String>,
     pub preserve_skin: bool,
     pub alpha_badges: bool,
+    pub livery_bindings: HashMap<usize, String>,
     pub livery: Option<String>,
     pub livery_paintable: Option<bool>,
     pub livery_bg: Option<[u8; 3]>,
@@ -511,6 +512,23 @@ fn selected_livery_follows_the_secondary_slot_even_when_the_skin_changes() {
     assert_eq!(secondary_diffuse(&rec), Some("dukes_sign_9"));
     rec.textures[1] = None;
     assert_eq!(secondary_diffuse(&rec), None);
+}
+
+// Only decide how to composite artwork after resolving the texture binding.
+// With automatic paint, every transparent pixel must still reveal the body.
+fn bake_livery(rgba: &[u8], paintable: Option<bool>, fixed_colour: bool) -> bool {
+    fixed_colour || !paintable.unwrap_or_else(|| rgba.chunks_exact(4).any(|p| p[3] != 255))
+}
+
+#[test]
+fn livery_coverage_does_not_disable_paint() {
+    let mut pixels = [20, 30, 40, 255].repeat(16);
+    assert!(bake_livery(&pixels, None, false));
+    assert!(!bake_livery(&pixels, Some(true), false));
+    pixels[3] = 128;
+    assert!(!bake_livery(&pixels, None, false));
+    assert!(bake_livery(&pixels, Some(false), false));
+    assert!(bake_livery(&pixels, None, true));
 }
 
 // A fully transparent livery adds no colour. Only flatten it when we can
@@ -1613,10 +1631,11 @@ pub fn materials_and_geometry(
     let mut chrome_variants: Vec<(i64, i64)> = vec![];
     let mut white_modulation: HashSet<i64> = HashSet::new();
     let assets = o.texture_assets.as_ref();
-    if o.livery.is_some() || d5.extras.get("kit_livery").is_some() {
+    if !o.livery_bindings.is_empty() || o.livery.is_some() || d5.extras.get("kit_livery").is_some() {
         for (index, rec) in sg.shaders.iter_mut().enumerate() {
             let Some(livery_choice) = d5.shaders.get(index)
                 .and_then(|s| crate::convert::mods::kit_layer(d5, s))
+                .or_else(|| o.livery_bindings.get(&index).map(String::as_str))
                 .or(o.livery.as_deref()) else { continue };
             let low_choice = livery_choice.to_ascii_lowercase();
             let vname = names
@@ -1764,37 +1783,45 @@ pub fn materials_and_geometry(
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 if let Some(n) = secondary_diffuse(rec) {
                     let low = n.to_ascii_lowercase();
-                    // A shared specular map in the livery slot is not artwork, so it must not block the colour.
-                    let shared = picked.is_some() && low.starts_with("vehicle_generic_");
-                    if !skins.contains(&low) && !shared {
+                    if !skins.contains(&low) {
                         if let Some(tex) = assets.get(&low).filter(|t| !t.mips.is_empty()) {
                             if let Ok(mut rgba) = decode_rgba_bytes(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
-                                if rgba.chunks_exact(4).any(|px| px[3] > 0) {
-                                    let opaque_px = rgba.chunks_exact(4).filter(|px| px[3] >= 128).count();
+                                let artwork = o.livery_bindings.contains_key(&index)
+                                    || mapping::sign_name(&low).is_some()
+                                    || source.is_some_and(|s| mapping::unnumbered_artwork(s, &low, &rgba));
+                                if artwork && rgba.chunks_exact(4).any(|px| px[3] > 0) {
                                     let kit_paint = source.and_then(|s| crate::convert::mods::kit_layer(d5, s))
                                         .and(o.primary_color.or(o.livery_bg));
-                                    let full_livery = match o.livery_paintable {
-                                        _ if kit_paint.is_some() => true,
-                                        _ if picked.is_some() => true,
-                                        Some(true) => false,
-                                        Some(false) => true,
-                                        None => opaque_px * 2 >= rgba.len() / 4,
-                                    };
+                                    let full_livery = bake_livery(&rgba, o.livery_paintable,
+                                        kit_paint.is_some() || picked.is_some());
                                     let [bg_r, bg_g, bg_b] = if full_livery {
                                         kit_paint.or(o.livery_bg).or(picked).unwrap_or([255, 255, 255])
                                     } else {
                                         [255, 255, 255]
                                     };
-                                    for px in rgba.chunks_exact_mut(4) {
-                                        let a = px[3] as u16;
-                                        px[0] = ((bg_r as u16 * (255 - a) + px[0] as u16 * a) / 255) as u8;
-                                        px[1] = ((bg_g as u16 * (255 - a) + px[1] as u16 * a) / 255) as u8;
-                                        px[2] = ((bg_b as u16 * (255 - a) + px[2] as u16 * a) / 255) as u8;
-                                        px[3] = 255;
-                                    }
-                                    let tex_name = match picked {
-                                        Some(_) => format!("{namespace}/livery_{low}_{bg_r:02x}{bg_g:02x}{bg_b:02x}"),
-                                        None => format!("{namespace}/livery_{low}"),
+                                    let paint = [bg_r, bg_g, bg_b];
+                                    let panel = crate::materials::livery::compose_panel(d5, index, assets,
+                                        (tex.width as usize, tex.height as usize, &rgba), paint);
+                                    let (width, height, tex_name) = if let Some((w, h, pixels)) = panel {
+                                        // Two panels can share the decal but have different base maps or UVs.
+                                        rgba = pixels;
+                                        let id = crate::hashes::murmur3_x64_128(&rgba, 0, false).0;
+                                        plan.approximations.push(format!("Projected '{n}' onto {w}x{h} body diffuse on UV0"));
+                                        (w as i64, h as i64, format!("{namespace}/livery_{low}_{w}x{h}_{id:016x}"))
+                                    } else {
+                                        livery_uv.insert(here);
+                                        for px in rgba.chunks_exact_mut(4) {
+                                            let a = px[3] as u16;
+                                            for (v, bg) in px.iter_mut().zip(paint) {
+                                                *v = ((bg as u16 * (255 - a) + *v as u16 * a) / 255) as u8;
+                                            }
+                                            px[3] = 255;
+                                        }
+                                        let name = match picked {
+                                            Some(_) => format!("{namespace}/livery_{low}_{bg_r:02x}{bg_g:02x}{bg_b:02x}"),
+                                            None => format!("{namespace}/livery_{low}"),
+                                        };
+                                        (tex.width, tex.height, name)
                                     };
                                     let jh = crate::hashes::joaat(&tex_name);
                                     let mut k = 0xcbf29ce484222325u64;
@@ -1807,8 +1834,8 @@ pub fn materials_and_geometry(
                                             name: Some(tex_name.clone()),
                                             name_hash: Some(jh as i64),
                                             key64: Some(k),
-                                            width: tex.width,
-                                            height: tex.height,
+                                            width,
+                                            height,
                                             depth: 1,
                                             dimension: 2,
                                             mip_count: 1,
@@ -1828,7 +1855,6 @@ pub fn materials_and_geometry(
                                         }
                                         mat = Some(fixed);
                                         white_modulation.insert(here);
-                                        livery_uv.insert(here);
                                         full_livery_applied = true;
                                         plan.approximations.push(format!("Applied full-body livery '{n}' as non-paintable standard_vehicle"));
                                     } else if let Some(m) = mat.as_mut() {
@@ -1837,7 +1863,6 @@ pub fn materials_and_geometry(
                                         if let Some(b) = m.textures[slot].as_mut() {
                                             b.set("source_texture", tex_name.as_str());
                                         }
-                                        livery_uv.insert(here);
                                         plan.approximations.push(format!("Composited transparent livery '{n}' over paintable 2-layer base"));
                                     }
                                 }

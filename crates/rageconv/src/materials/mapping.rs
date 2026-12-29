@@ -1184,6 +1184,26 @@ fn bike_livery_matches_only_complete_siblings_of_the_default_skin() {
     assert_eq!(bike_livery("bike_sign_1", &assets, red), None);
 }
 
+pub fn sign_name(name: &str) -> Option<(&str, u32)> {
+    let (family, suffix) = name.rsplit_once("_sign_")?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((family, suffix.parse().ok()?))
+}
+
+/// Non-numbered second samplers can carry authored decals or complete atlases,
+/// but also constant masks and generic shader inputs. A uniform swatch cannot
+/// supply artwork. Explicit selections and numbered liveries bypass this test.
+pub fn unnumbered_artwork(shader: &ir::Shader, name: &str, rgba: &[u8]) -> bool {
+    let base = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))
+        .and_then(|p| p.value.get("name")?.as_str());
+    base.is_some_and(|n| !generic_v_texture(&n.to_lowercase()))
+        && !generic_v_texture(name) && rgba.first_chunk::<4>().is_some_and(|first| {
+        rgba.chunks_exact(4).any(|p| p != first)
+    })
+}
+
 pub fn is_colour_atlas(pixels: &[u8]) -> bool {
     let Some(first) = pixels.first_chunk::<4>() else {
         return false;
