@@ -14,7 +14,7 @@ The repository has two Cargo projects. The root workspace builds the converter (
 - Git for Windows, Node.js 22 with npm, and stable Rust via rustup using the `x86_64-pc-windows-msvc` host.
 - Visual Studio 2022 or Build Tools 2022 with **Desktop development with C++**, MSVC v143 x64/x86 tools and a Windows SDK. The Tauri build compiles C++ even for development.
 - Microsoft Edge WebView2 Runtime and Microsoft Visual C++ x64 runtime to run the app.
-- For the portable ZIP, also install PowerShell 7.2+ (`pwsh`) and Git LFS. In Visual Studio Installer, select **C++ CMake tools for Windows** for CMake (3.24+), CTest and Ninja. The packaging script looks for Visual Studio's copy if CMake or CTest is missing from `PATH`.
+- For RustRover, menu plugins or the portable ZIP, install PowerShell 7.2+ (`pwsh`). In Visual Studio Installer, select **C++ CMake tools for Windows** for CMake (3.24+), CTest and Ninja. The build script looks for Visual Studio's copy if CMake or CTest is missing from `PATH`. The full ZIP build also needs Git LFS.
 
 Open a new PowerShell window after installing the tools. Use PowerShell 7 for packaging. Start each section at the repository root.
 
@@ -57,9 +57,21 @@ The default debug build expects Vite to be running. If you launch that EXE direc
 2. Select Node.js 22 and npm as the project's Node runtime and package manager. Install the frontend dependencies once from the repository root with `npm.cmd --prefix workshop ci --no-audit --no-fund`. Repeat after changes to the npm lockfile.
 3. Select [Vehicle Workshop](.run/Vehicle%20Workshop.run.xml) in the Run/Debug menu. Set a breakpoint in `main` in `workshop/src-tauri/src/main.rs` and choose **Debug**, or choose **Run** to launch normally.
 
-The npm task runs `build:desktop-deps` before Cargo builds the debug app. It updates the release converter and builds the frontend. Tauri embeds the UI with `tauri/custom-protocol`, so you can debug without starting Vite. Restart the configuration to pick up frontend edits. For live reload, use [Development](#development).
+The npm task runs `build:desktop-deps` before Cargo builds the debug app. It builds the [menu plugins](#menu-plugins), release converter and frontend. Tauri embeds the UI with `tauri/custom-protocol`, so you can debug without starting Vite. Restart the configuration to pick up frontend edits. For live reload, use [Development](#development).
 
 RustRover attaches to the desktop process. The converter runs in a separate process, so breakpoints in `crates/rageconv` need a separate debug session.
+
+## Menu plugins
+
+RustRover runs this step automatically. For live reload or a local release, run it from the repository root before installing vehicles and after editing the plugins.
+
+```powershell
+npm.cmd --prefix workshop run build:menu-plugins
+```
+
+The first run fetches the pinned VISE SDK into `work\vise-sdk`. The app reads `workshop-browser.asi` from `target\vehicle-browser\Release` and `workshop-vtol.asi` from `target\workshop-vtol\Release`. This step doesn't build Cycles or modify your game installation.
+
+If a previous install reported **Vehicle installation succeeded** followed by a missing menu plugin, the vehicle is already installed. Close the game, restart Workshop with the updated build and use **Settings → Open setup → Workshop menu** to install or update the menu if needed.
 
 ## Local release
 

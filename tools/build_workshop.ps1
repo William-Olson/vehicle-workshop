@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([switch]$SkipNpmInstall, [string]$CyclesDirectory, [switch]$SkipLatest)
+param([switch]$SkipNpmInstall, [string]$CyclesDirectory, [switch]$SkipLatest, [switch]$MenuPluginsOnly)
 $ErrorActionPreference = 'Stop'
 function Invoke-WorkshopBuildStep {
     param([string]$Program, [string[]]$Arguments)
@@ -27,30 +27,40 @@ try {
     if ($previousFlags) { $flags = @($previousFlags) + $flags }
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     $cli = Join-Path $root 'target'
-    if (!$CyclesDirectory) {
-        Invoke-WorkshopBuildStep pwsh @('-NoProfile','-File',"$PSScriptRoot/cycles/build.ps1")
-        $CyclesDirectory = "$cli/release/cycles"
+    if (!$MenuPluginsOnly) {
+        if (!$CyclesDirectory) {
+            Invoke-WorkshopBuildStep pwsh @('-NoProfile','-File',"$PSScriptRoot/cycles/build.ps1")
+            $CyclesDirectory = "$cli/release/cycles"
+        }
+        foreach ($file in 'cycles.exe','color/config.ocio','OpenImageDenoise_device_cpu.dll','NOTICE') {
+            if (!(Test-Path -LiteralPath "$CyclesDirectory/$file")) { throw "Missing Cycles file $file" }
+        }
+        # A reused renderer must meet the same requirements as a fresh build.
+        & "$PSScriptRoot/cycles/verify_cuda.ps1" -Directory $CyclesDirectory
     }
-    foreach ($file in 'cycles.exe','color/config.ocio','OpenImageDenoise_device_cpu.dll','NOTICE') {
-        if (!(Test-Path -LiteralPath "$CyclesDirectory/$file")) { throw "Missing Cycles file $file" }
-    }
-    # A reused renderer must meet the same requirements as a fresh build.
-    & "$PSScriptRoot/cycles/verify_cuda.ps1" -Directory $CyclesDirectory
     # Build the plugins against the VISE 0.9.1 SDK. Never distribute the test menu.
     $sdk = Join-Path $root 'work/vise-sdk'
     $rev = '9fea479fcf67e9f4b1d04b67640e50acb59873b8'
     if (!(Test-Path "$sdk/.git")) {
         Invoke-WorkshopBuildStep git @('init',$sdk)
+    }
+    # A failed first fetch leaves an empty repository. Retry it on the next launch.
+    if (!(git -C $sdk rev-parse --verify --quiet HEAD)) {
         Invoke-WorkshopBuildStep git @('-C',$sdk,'fetch','--depth=1','https://github.com/letilav0/VISE.git',$rev)
         Invoke-WorkshopBuildStep git @('-C',$sdk,'checkout','--detach',$rev)
     }
     if ((git -C $sdk rev-parse HEAD) -ne $rev) { throw "Unexpected VISE checkout in $sdk" }
     $browser = Join-Path $cli 'vehicle-browser'
     Invoke-WorkshopBuildStep cmake @('-S','plugins/vehicle_browser','-B',$browser,'-A','x64',"-DVISE_SOURCE=$sdk",'-DBUILD_TESTING=ON','-DWORKSHOP_RESPAWN_TRACE=OFF')
-    Invoke-WorkshopBuildStep cmake @('--build',$browser,'--config','Release')
-    Invoke-WorkshopBuildStep ctest @('--test-dir',$browser,'-C','Release','--output-on-failure')
     $vtol = Join-Path $cli 'workshop-vtol'
     Invoke-WorkshopBuildStep cmake @('-S','plugins/vtol','-B',$vtol,'-A','x64',"-DVISE_SOURCE=$sdk",'-DBUILD_TESTING=ON')
+    if ($MenuPluginsOnly) {
+        Invoke-WorkshopBuildStep cmake @('--build',$browser,'--config','Release','--target','workshop-browser')
+        Invoke-WorkshopBuildStep cmake @('--build',$vtol,'--config','Release','--target','workshop-vtol')
+        return
+    }
+    Invoke-WorkshopBuildStep cmake @('--build',$browser,'--config','Release')
+    Invoke-WorkshopBuildStep ctest @('--test-dir',$browser,'-C','Release','--output-on-failure')
     Invoke-WorkshopBuildStep cmake @('--build',$vtol,'--config','Release')
     Invoke-WorkshopBuildStep ctest @('--test-dir',$vtol,'-C','Release','--output-on-failure')
     Invoke-WorkshopBuildStep pwsh @('-NoProfile','-File',"$PSScriptRoot/delorean/build-fold.ps1",'-OutputDirectory',"$cli/dmc-fold")
