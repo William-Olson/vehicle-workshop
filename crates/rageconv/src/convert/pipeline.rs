@@ -1080,6 +1080,10 @@ fn convert_level(
         crate::convert::glowing::tint_door_lights(&mut g5.fragment.drawable, colour);
     }
     let shaders = &mut g5.fragment.drawable.shaders;
+    let solids = crate::textures::draw_plain_meshes(shaders, name, |key| {
+        texs.iter().find(|t| t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(key)))
+    });
+    texs.extend(solids);
     crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
     crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
     for (lamp, colour) in crate::convert::lens_colour::colour_lamps(&mut g5.fragment.drawable, &mut texs, name) {

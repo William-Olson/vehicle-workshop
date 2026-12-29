@@ -625,26 +625,38 @@ pub fn shared_black_trim(
     shader: &ir::Shader,
     assets: &HashMap<String, ir::Texture>,
 ) -> Option<TrimFinish> {
-    if shader.name.as_deref() != Some("vehicle_mesh") || assets.contains_key("black") {
+    let (base, finish) = shared_solid_trim(shader, |n| assets.get(n))?;
+    (base == "black").then_some(finish)
+}
+
+/// Inspect the original samplers before adding any stand-ins. A black base
+/// with a mirror swatch must still select the native chrome material.
+pub(crate) fn shared_solid_trim<'a>(
+    shader: &ir::Shader,
+    lookup: impl Fn(&str) -> Option<&'a ir::Texture>,
+) -> Option<(String, TrimFinish)> {
+    if shader.name.as_deref() != Some("vehicle_mesh") {
         return None;
     }
     let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
     let sampler = |key: &str| param(key)?.value.get("name")?.as_str();
-    if !sampler("DiffuseSampler")?.eq_ignore_ascii_case("black")
+    let base = sampler("DiffuseSampler")?.to_ascii_lowercase();
+    if crate::textures::solid::solid_colour(&base).is_none() || lookup(&base).is_some()
         || !texture_driven(&param("matDiffuseColor")?.value.as_nd()?.as_f64_vec())
     {
         return None;
     }
     let name = sampler("SpecSampler")?.to_lowercase();
-    let spec = assets.get(&name)?;
+    let spec = lookup(&name)?;
     let flat = sampler("BumpSampler").is_none_or(|b| {
-        b.eq_ignore_ascii_case("blank_normal") && !assets.contains_key("blank_normal")
+        b.eq_ignore_ascii_case("blank_normal") && lookup("blank_normal").is_none()
     });
-    Some(if flat && chrome_swatch(&name, spec) {
+    let finish = if base == "black" && flat && chrome_swatch(&name, spec) {
         TrimFinish::Chrome
     } else {
         TrimFinish::Textured
-    })
+    };
+    Some((base, finish))
 }
 
 // A flat normal doesn't imply matte trim. The two-layer shader has no

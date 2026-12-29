@@ -792,6 +792,11 @@ pub fn run(folder: &Path) -> Result<()> {
             }
         }
     }
+    for tex in rageconv::textures::draw_plain_meshes(&mut d.shaders, model, |key| assets.get(key)) {
+        if let Some(name) = &tex.name {
+            assets.insert(name.clone(), tex);
+        }
+    }
     let layers = rageconv::materials::mapping::paint_layers(d, &assets);
     let removed = rageconv::convert::extras::resolve_paint_overlap(d, &layers);
     if removed > 0 { eprintln!("Omitted {removed} duplicate faces under painted panels"); }
