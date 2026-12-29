@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, RotateCcw, Search, Settings, Trash2, Upload, Wrench, X } from "lucide-react"
-import { SlidersHorizontal } from "lucide-react"
+import { Check, Download, ListChecks, SlidersHorizontal } from "lucide-react"
 import { PreviewRevision } from "./previewRevision"
 import { VehicleQueue, type VehicleJob } from "./vehicleQueue"
 import { TuneCar, type Changes } from "./TuneCar"
@@ -18,10 +18,12 @@ import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
-type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
+type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; hasMods?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
-type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
+type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
+type VehicleList = "imports"|"installed"|"all"
 type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
 const nameKey = (car:Vehicle) => "workshop.name."+(car.source?"import."+car.source:"package."+car.name)
@@ -42,6 +44,7 @@ function combineVehicles(rows:Vehicle[],root:string){
     const pkg=cars.get(name)
     cars.set(name,{...(pkg??source),name,source:source.name,imported_at:source.imported_at||pkg?.imported_at||0,
       sourceReady:!source.missing.length&&["","_hi","_mid"].some(s=>source.files.includes(source.name+s+".yft")),
+      hasMods:source.files.includes("carcols.meta"),
       image:source.image??pkg?.image??null,
       dimensions:source.dimensions,
       usePackageGallery:!source.image&&!!pkg?.image})
@@ -142,6 +145,38 @@ const angleKey="workshop.gallery.angle"
 const saveWarningKey="workshop.saveWarning.v1"
 const rendererKey="workshop.gallery.renderer"
 const wheelWidthKey="workshop.wheelWidthPct"
+const modRenderThreadsKey="workshop.modRenderThreads"
+function readModRenderThreads():number {
+  const saved=Number(localStorage.getItem(modRenderThreadsKey))
+  return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:4
+}
+function ModRenderThreadsOptions(){
+  const { t } = useTranslation()
+  const [threads,setThreads]=useState(readModRenderThreads)
+  const [failed,setFailed]=useState(false)
+  const save=(value:number)=>{
+    const next=Math.min(16,Math.max(1,Math.round(value)))
+    if(!Number.isFinite(next))return
+    try{ localStorage.setItem(modRenderThreadsKey,String(next)); setThreads(next); setFailed(false) }
+    catch{ setFailed(true) }
+  }
+  return <article>
+    <h3 id="modRenderThreadsLabel">{t("settings.modRenderThreads.title")}</h3>
+    <p>{t("settings.modRenderThreads.description")}</p>
+    <div className="wheelWidthRow">
+      <input type="range" min={1} max={16} step={1} value={threads}
+        aria-labelledby="modRenderThreadsLabel" onChange={e=>save(Number(e.target.value))}/>
+      <label className="wheelWidthInput">
+        <input type="number" min={1} max={16} step={1} value={threads}
+          aria-label={t("settings.modRenderThreads.ariaLabel")}
+          onChange={e=>{const n=Number(e.target.value);if(n>=1&&n<=16)save(n)}}/>
+      </label>
+      <button className="outline" disabled={threads===4} title={t("settings.modRenderThreads.reset")}
+        onClick={()=>save(4)}><RotateCcw size={16}/>{t("settings.modRenderThreads.reset")}</button>
+    </div>
+    {failed&&<p role="alert">{t("settings.modRenderThreads.saveFailed")}</p>}
+  </article>
+}
 function readWheelWidthPct():number {
   const saved=Number(localStorage.getItem(wheelWidthKey))
   return Number.isInteger(saved)&&saved>=50&&saved<=150?saved:100
@@ -186,7 +221,7 @@ function LanguageOptions(){
     <p>{t("settings.language.description")}</p>
     <div className="rendererChoices" role="radiogroup" aria-labelledby="languageLabel">
       {supportedLanguages.map(({code,label})=>
-        <label key={code}>
+        <label key={code} lang={code}>
           <input type="radio" name="language" checked={i18n.language===code} onChange={()=>void i18n.changeLanguage(code as SupportedLanguage)}/>
           <span>{label}</span>
         </label>)}
@@ -251,19 +286,35 @@ function PreviewOptions({sample,angle,onChange}:{sample?:Vehicle;angle:Angle;onC
 }
 
 type LimitReason = "reached" | "blocked" | "collection"
-function VehicleLimit({data,reason,dismiss}:{data:Dashboard;reason:LimitReason;dismiss:()=>void}){
+function GameconfigStatus({data}:{data:Dashboard}){
+  const { t } = useTranslation()
+  const config=data.gameconfig
+  if(config.status==="browser")return <>
+    <p>{t("settings.gameconfig.browser",{limit:data.vehicle_limit})}</p>
+    {data.current_limit<data.vehicle_limit&&<p>{t("settings.gameconfig.pending")}</p>}
+  </>
+  if(config.status==="override")return <p>{t("settings.gameconfig.active",{pool:config.pool,limit:data.vehicle_limit})}</p>
+  if(config.status==="unreadable")return <p role="alert">{t("settings.gameconfig.unreadable",{limit:data.vehicle_limit})}</p>
+  return <p>{t("settings.gameconfig.description",{stock:data.vehicle_limit,limit:data.expanded_limit})}</p>
+}
+
+function VehicleLimit({data,reason,dismiss,expand}:{data:Dashboard;reason:LimitReason;dismiss:()=>void;expand?:()=>void}){
   const { t } = useTranslation()
   const dialog=useRef<HTMLDialogElement>(null)
   useLayoutEffect(()=>{dialog.current?.showModal()},[])
   return <dialog className="saveWarning" ref={dialog} aria-labelledby="limitTitle" aria-describedby="limitAdvice" onClose={dismiss}>
     <article>
-      <h2 id="limitTitle">{reason==="collection"?t("dialogs.limit.collectionTitle", { limit: data.vehicle_limit }):t("dialogs.limit.reachedTitle", { limit: data.vehicle_limit })}</h2>
+      <h2 id="limitTitle">{reason==="collection"?t("dialogs.limit.collectionTitle", { limit: data.vehicle_limit }):reason==="blocked"?t("settings.gameconfig.title"):t("dialogs.limit.reachedTitle", { limit: data.vehicle_limit })}</h2>
       <div id="limitAdvice">
-        <p className="saveRisk"><strong>{reason==="reached"?t("dialogs.limit.reachedStrong"):t("dialogs.limit.blockedStrong")}</strong>{data.limit_warning}</p>
-        <p>{reason==="collection"?t("dialogs.limit.collectionAdvice", { limit: data.vehicle_limit }):
-          t("dialogs.limit.reachedAdvice")}</p>
+        <p className="saveRisk"><strong>{reason==="reached"?t("dialogs.limit.reachedStrong"):t("dialogs.limit.blockedStrong")}</strong></p>
+        <GameconfigStatus data={data}/>
+        {(data.gameconfig.status==="override"||data.gameconfig.status==="browser")&&<p>{reason==="collection"?t("dialogs.limit.collectionAdvice", { limit: data.vehicle_limit }):
+          t("dialogs.limit.reachedAdvice")}</p>}
       </div>
-      <form method="dialog" className="choiceActions"><button>{t("common.gotIt")}</button></form>
+      <form method="dialog" className="choiceActions">
+        <button>{t("common.gotIt")}</button>
+        {expand&&data.gameconfig.status==="missing"&&<button type="button" onClick={()=>{dismiss();expand()}}>{t("settings.gameconfig.choose")}</button>}
+      </form>
     </article>
   </dialog>
 }
@@ -307,7 +358,7 @@ function Workshop(){
     void run(label,async()=>{
       try{
         if(command)await invoke(command,{folder:data?.runner,plugin,replace:plugin&&data?.[plugin]==="different"})
-        if(plugin==="vtol")setPluginWarning("")
+        if(plugin) setPluginWarning("")
       }finally{await refresh()}
     },setSetupError)
   }
@@ -351,6 +402,10 @@ function Workshop(){
   const rebuildDialog=useRef<HTMLDialogElement>(null)
   const replaceGallery=useRef<HTMLDialogElement>(null)
   const [deleting,setDeleting]=useState(false)
+  const [picking,setPicking]=useState<VehicleList>()
+  const [picked,setPicked]=useState<Set<string>>(()=>new Set())
+  const [bulkProgress,setBulkProgress]=useState("")
+  const bulkDialog=useRef<HTMLDialogElement>(null)
   const [changing,setChanging]=useState("")
   const [stages,setStages]=useState<Record<string,string>>({})
   const [prepErrors,setPrepErrors]=useState<Record<string,string>>({})
@@ -407,8 +462,8 @@ function Workshop(){
     const {donor,tune,...other}=change??{}
     const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
-    if(warning)setPluginWarning(warning)
     if(action==="prepare")return
+    setPluginWarning(warning??"")
     try{
       if(action==="install"||action==="rebuild")localStorage.setItem(installKey(root,name),String(Date.now()))
       else localStorage.removeItem(installKey(root,name))
@@ -445,7 +500,7 @@ function Workshop(){
   const pending=useRef(new Map<string,Promise<void>>())
   const [rendering,setRendering]=useState("")
   const [previewErrors,setPreviewErrors]=useState<Record<string,string>>({})
-  const matches=(c:Vehicle)=>(title(c)+" "+c.name).toLowerCase().includes(query.trim().toLowerCase())
+  const matches=(c:Vehicle,text:string)=>(title(c)+" "+c.name).toLowerCase().includes(text.trim().toLowerCase())
   const scanRevision=useRef(0)
   async function refresh():Promise<Dashboard>{
     const request=++scanRevision.current
@@ -455,7 +510,6 @@ function Workshop(){
     state.cars=combineVehicles(state.cars,state.root)
     if(request!==scanRevision.current)return state
     setNames(Object.fromEntries(state.cars.map(c=>[nameKey(c),localStorage.getItem(nameKey(c))??localStorage.getItem("workshop.name.package."+c.name)??""])))
-    if(state.vtol==="installed")setPluginWarning("")
     setData(state)
     return state
   }
@@ -502,14 +556,38 @@ function Workshop(){
     lock.current=true;setBusy(label);report("")
     try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
   }
-  function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
+  function installGameconfig(){
+    if(!data||exclusive)return
+    void run(t("settings.gameconfig.choose"),async()=>{
+      setSuccess("")
+      if(!await invoke<boolean>("install_gameconfig",{root:data.root}))return
+      const current=await refresh()
+      if(current.root!==data.root||current.gameconfig.status!=="override"||current.vehicle_limit!==current.expanded_limit)throw Error(t("settings.gameconfig.verifyError"))
+      setSuccess(t("settings.gameconfig.active",{pool:current.gameconfig.pool,limit:current.vehicle_limit}))
+    },message=>{
+      if(selected)setVehicleError(message?{name:selected.name,message}:undefined)
+      else setError(message)
+    })
+  }
+  function stopPicking(){setPicking(undefined);setPicked(new Set())}
+  useEffect(()=>{
+    if(!picking)return
+    function exit(e:KeyboardEvent){
+      if(e.key==="Escape"&&!e.defaultPrevented&&!document.querySelector("dialog[open]"))stopPicking()
+    }
+    window.addEventListener("keydown",exit)
+    return ()=>window.removeEventListener("keydown",exit)
+  },[picking])
+  function navigate(p:Page){stopPicking();setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
   function enqueueVehicle(car:Vehicle,changes?:Changes){
     if(!data||lock.current)return
     const {root,vehicle_limit,limit_warning}=data
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
-    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier?"Handling and design":"Handling"):
-      changes.identifier?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
+    const modsChanged=!!(changes?.mods||changes?.wheels)
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged?"Handling and design":"Handling"):
+      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint?"Apply mods":
+      changes.identifier||changes.paint||modsChanged?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")
@@ -533,7 +611,7 @@ function Workshop(){
         const action=!changes?"install":current.installed?"rebuild":"prepare"
         await packageJob(root,name,action,changes)
         setPrepErrors(prev=>({...prev,[name]:""}))
-        if(plateChanged&&current.source)queuePreview(current.source,true)
+        if((plateChanged||changes?.mods||changes?.paint)&&current.source)queuePreview(current.source,true)
         const after=await refresh()
         if(changes)setEditVersions(prev=>({...prev,[name]:(prev[name]??0)+1}))
         if(after.root!==root||action!=="prepare"&&!after.cars.some(c=>c.name===name&&c.installed&&(action==="install"||c.build?.status==="current")))
@@ -581,10 +659,9 @@ function Workshop(){
       else setVehicleError({name:car.name,message})
     })
   }
-  function deleteVehicle(car:Vehicle){
+  // Callers hold the run() lock, so only one vehicle is removed at a time.
+  async function removeVehicle(car:Vehicle){
     if(!data)return
-    void run(t("vehicle.busy.deleting"),async()=>{
-      setDeleting(true)
       cancelling.current=car.name
       let resume!:()=>void
       deletionGate.current=new Promise<void>(resolve=>{resume=resolve})
@@ -611,15 +688,66 @@ function Workshop(){
         setStages(prev=>{const next={...prev};delete next[car.name];return next})
         setPrepErrors(prev=>{const next={...prev};delete next[car.name];return next})
         setPreviewErrors(prev=>{const next={...prev};if(car.source)delete next[car.source];return next})
-        await refresh()
       }finally{
         cancelling.current=null
         deletionGate.current=null
         resume()
-        setDeleting(false)
-        deleteDialog.current?.close()
       }
+  }
+  function deleteVehicle(car:Vehicle){
+    void run(t("vehicle.busy.deleting"),async()=>{
+      setDeleting(true)
+      try{await removeVehicle(car);await refresh()}
+      finally{setDeleting(false);deleteDialog.current?.close()}
     },message=>setVehicleError({name:car.name,message}))
+  }
+  // The Import page has two independent lists. Only displayed cards in the
+  // active list can be selected, even after a rescan or a search change.
+  const imports=page==="Import vehicle"?cars.filter(c=>c.source&&!c.installed):[]
+  const dateKey=page==="All Vehicles"?"imported_at":"installed_at"
+  const visible=(page==="All Vehicles"?cars:installed).filter(c=>matches(c,query))
+  visible.sort((a,b)=>(b[dateKey]??0)-(a[dateKey]??0)||a.name.localeCompare(b.name))
+  const shown=page==="Import vehicle"?visible.slice(0,3):visible
+  const chosen=(picking==="imports"?imports:shown).filter(c=>picked.has(c.name))
+  function searchVehicles(text:string){
+    if(picking&&picking!=="imports")setPicked(new Set(chosen.filter(c=>matches(c,text)).map(c=>c.name)))
+    setQuery(text)
+  }
+  const installable=chosen.filter(c=>!c.installed&&!c.missing.length&&!!data?.packaging&&!!data.online&&
+    !packages.items.some(j=>j.name===c.name&&j.kind==="Install"))
+  const deleteBlocked=chosen.some(c=>!!c.package&&(!data?.online||!data?.packaging))
+  function togglePicked(name:string){
+    setPicked(prev=>{const next=new Set(prev);if(!next.delete(name))next.add(name);return next})
+  }
+  function installPicked(){
+    if(!data||lock.current)return
+    const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name)).length
+    const free=Math.max(0,data.vehicle_limit-installed.length-reserved)
+    if(installable.length>free){
+      setError(t("bulk.limit",{free}))
+      if(data.gameconfig.status!=="override")setLimitReason("blocked")
+      return
+    }
+    navigate("Queue")
+    installable.forEach(car=>enqueueVehicle(car))
+  }
+  function deletePicked(){
+    const list=chosen
+    void run(t("vehicle.busy.deleting"),async()=>{
+      setDeleting(true)
+      const failures:string[]=[]
+      try{
+        for(const [i,car] of list.entries()){
+          setBulkProgress(t("bulk.progress",{current:i+1,total:list.length,title:title(car)}))
+          try{await removeVehicle(car)}catch(e){failures.push(title(car)+": "+String(e))}
+        }
+        // Keep the confirmed list stable and scan the library once per batch.
+        await refresh()
+      }finally{
+        setDeleting(false);setBulkProgress("");stopPicking();bulkDialog.current?.close()
+      }
+      if(failures.length)setError(t("bulk.failed",{count:failures.length,details:failures.join(" · ")}))
+    })
   }
   function load(paths?:string[]){
     void run(t("import.openingArchive"),async()=>{
@@ -686,7 +814,6 @@ function Workshop(){
     ["Stock Vehicles",t("nav.stockVehicles"),Library],
     ["Settings",t("nav.settings"),Settings],
   ] as const
-  const visible=(page==="All Vehicles"?cars:installed).filter(matches)
   const installJob=packages.items.find(j=>j.name===selection&&j.kind==="Install")
   const editJob=packages.items.find(j=>j.name===selection&&j.kind!=="Install")
   function jobStatus(name:string){
@@ -718,8 +845,6 @@ function Workshop(){
       })}
     </section>
   }
-  const dateKey=page==="All Vehicles"?"imported_at":"installed_at"
-  visible.sort((a,b)=>(b[dateKey]??0)-(a[dateKey]??0)||a.name.localeCompare(b.name))
   function thumbnail(c:Vehicle){
     if(c.image&&(!c.source||!pending.current.has(c.source)))return <img src={c.image} alt=""/>
     if(!data?.previews||!c.source||c.missing.length)return <div className="placeholder"><CarFront size={60} strokeWidth={1.1}/></div>
@@ -730,19 +855,59 @@ function Workshop(){
       {active?t("vehicle.previewCard.rendering"):queued?t("vehicle.previewCard.queued"):previewErrors[c.source]?t("vehicle.previewCard.failed"):t("vehicle.previewCard.openToRender")}
     </span>
   }
-  const cards=(list:Vehicle[])=><div className="grid">{list.map(c=>
-    <button className="card" key={c.folder} onClick={e=>{
-      origin.current=e.currentTarget.querySelector("img")
-      select(c.name)
-    }}>
-      {thumbnail(c)}
-      <span className="info"><strong>{title(c)}</strong><ChevronRight size={18}/>
-        <small><i className={c.missing.length||prepErrors[c.name]||jobErrors[c.name]?"warn":c.installed?"green":"gold"}/>{jobStatus(c.name)||stages[c.name]||(jobErrors[c.name]?t("queue.failed"):changing===c.name?busy:c.missing.length?t("vehicle.status.missingFiles"):c.installed?t("vehicle.status.installed"):c.package?t("vehicle.status.notInstalled"):t("vehicle.status.imported"))}<em/>{c.name}</small></span>
-    </button>)}</div>
+  function vehicleList(group:VehicleList,list:Vehicle[],heading:string){
+    const selecting=picking===group
+    const all=list.length>0&&chosen.length===list.length
+    const toggleLabel=selecting?t("bulk.exit"):t("bulk.select",{list:heading})
+    return <section className="vehicleList" aria-label={heading}>
+      <div className={"bar vehicleBar"+(selecting?" selecting":"")}>
+        {selecting?<div className="selectionActions">
+          <h2 aria-live="polite">{t("bulk.count",{count:chosen.length})}</h2>
+          <button className="pickAll" disabled={!list.length} onClick={()=>setPicked(new Set(all?[]:list.map(c=>c.name)))}>
+            {all?t("import.clearAll"):t("bulk.selectAll")}
+          </button>
+          {group!=="installed"&&<button className="installPicked" disabled={!!busy||!installable.length} onClick={installPicked}>
+            <Download size={16}/>{t("bulk.install",{count:installable.length})}
+          </button>}
+          <button className="deletePicked" disabled={exclusive||!chosen.length||deleteBlocked} onClick={()=>bulkDialog.current?.showModal()}>
+            <Trash2 size={16}/>{t("bulk.delete",{count:chosen.length})}
+          </button>
+        </div>:<h2>{heading}{page==="Installed vehicles"&&data&&<small className="fleetCount">{installed.length} / {data.vehicle_limit}</small>}</h2>}
+        {group!=="imports"&&<label>
+          <Search size={18}/><input aria-label={group==="all"?t("vehicle.searchAll"):t("vehicle.searchInstalled")}
+            placeholder={t("vehicle.searchPlaceholder")} value={query} onChange={e=>searchVehicles(e.target.value)}/>
+        </label>}
+        <button className="pickToggle" title={toggleLabel} aria-label={toggleLabel} aria-pressed={selecting}
+          disabled={!selecting&&!list.length} onClick={()=>{setPicked(new Set());setPicking(selecting?undefined:group)}}>
+          <ListChecks size={20}/>
+        </button>
+        {group!=="imports"&&<button className="refresh" title={t("vehicle.refreshFromDisk")} aria-label={t("vehicle.refreshFromDisk")}
+          onClick={()=>run(t("vehicle.refreshing"),async()=>{await refresh()})}><RefreshCw size={17}/></button>}
+        {page==="Import vehicle"&&group==="installed"&&<button className="outline" onClick={()=>navigate("Installed vehicles")}>{t("vehicle.viewAll")} <ChevronRight size={16}/></button>}
+      </div>
+      {group!=="imports"&&data&&!data.packaging&&<p>{t("vehicle.needGameFolder")}</p>}
+      {group!=="imports"&&data?.packaging&&!data.online&&<p>{t("vehicle.needViseFolder")}</p>}
+      {list.length?<div className="grid">
+        {list.map(c=>
+          <button className={"card"+(selecting&&picked.has(c.name)?" picked":"")} key={c.folder}
+            aria-pressed={selecting?picked.has(c.name):undefined} disabled={selecting&&deleting} onClick={e=>{
+            if(selecting){togglePicked(c.name);return}
+            origin.current=e.currentTarget.querySelector("img")
+            select(c.name)
+          }}>
+            {thumbnail(c)}
+            <span className="info"><strong>{title(c)}</strong>
+              {selecting?<span aria-hidden="true" className="cardCheck">{picked.has(c.name)&&<Check size={14} strokeWidth={3}/>}</span>:<ChevronRight size={18}/>}
+              <small><i className={c.missing.length||prepErrors[c.name]||jobErrors[c.name]?"warn":c.installed?"green":"gold"}/>{jobStatus(c.name)||stages[c.name]||(jobErrors[c.name]?t("queue.failed"):changing===c.name?busy:c.missing.length?t("vehicle.status.missingFiles"):c.installed?t("vehicle.status.installed"):c.package?t("vehicle.status.notInstalled"):t("vehicle.status.imported"))}<em/>{c.name}</small></span>
+          </button>
+        )}
+      </div>:<p>{data?t("vehicle.noMatching"):t("vehicle.readingPackages")}</p>}
+    </section>
+  }
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label={t("common.dismiss")}><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
   const labOpen=tuning==="open"
-  const canTune=selected?.sourceReady&&!selected.dimensions&&data?.packaging
+  const canTune=selected?.sourceReady&&data?.packaging&&(!selected.dimensions||selected.hasMods)
   const tabs=canTune&&<div className="vehicleTabs" role="group" aria-label={t("vehicle.tabsLabel")}>
     <button aria-pressed={!labOpen} disabled={!!busy} onClick={()=>{if(labOpen)setTuning("hidden")}}><CarFront size={17}/>{t("vehicle.overview")}</button>
     <button aria-pressed={labOpen} disabled={!!busy||selected.build?.status==="newer"||(selected.installed&&!data.online)}
@@ -784,6 +949,8 @@ function Workshop(){
     }}/>
   </aside>
   <main>
+    {data&&installed.length>data.current_limit&&
+      <div role="alert">{t("settings.gameconfig.restore",{limit:data.current_limit})}</div>}
     {!selected&&notice(error,()=>setError(""))}
     {!selected&&notice(pluginWarning,()=>setPluginWarning(""))}
     {!selected&&page==="Import vehicle"&&notice(importError,()=>setImportError(""))}
@@ -811,6 +978,10 @@ function Workshop(){
         openSetup={()=>{setSetupError("");welcome.current?.showModal()}}/>
       <article><h3>{t("settings.gameFiles.title")}</h3><p>{t("settings.gameFiles.description")}</p>
         <button className="outline" disabled={exclusive} onClick={()=>run(t("settings.gameFiles.choosing"),async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>{t("settings.gameFiles.choose")}</button></article>
+      {data&&<article><h3>{t("settings.gameconfig.title")}</h3>
+        <GameconfigStatus data={data}/>
+        {data.gameconfig.status==="missing"&&<button className="outline" disabled={exclusive||!data.online} onClick={installGameconfig}><FolderOpen size={18}/>{t("settings.gameconfig.choose")}</button>}
+      </article>}
       <article><h3>{t("settings.conversion.title")}</h3><p>{t("settings.conversion.status", { packaging: data?.packaging?t("common.available"):t("common.unavailable"), previews: data?.previews?t("common.available"):t("common.unavailable") })}</p></article>
       <RebuildAll data={data} busy={exclusive} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
         rebuild={async(root,name)=>{
@@ -819,6 +990,7 @@ function Workshop(){
         }}/>
       <RendererOptions/>
       <WheelWidthOptions/>
+      <ModRenderThreadsOptions/>
       <PreviewOptions sample={cars.find(c=>c.image&&c.package)??cars.find(c=>c.image)} angle={angle} onChange={view=>{
         try{
           localStorage.setItem(angleKey,view)
@@ -841,7 +1013,7 @@ function Workshop(){
           const result=await invoke<[number,string|null]|null>("install_collection",{root:data.root})
           if(result!==null){
             const [count,warning]=result
-            if(warning)setPluginWarning(warning)
+            setPluginWarning(warning??"")
             const current=await refresh()
             if(current.root!==data.root||current.cars.filter(c=>c.installed).length<count)throw new Error(t("settings.collection.verifyError"))
             setCollection(t("settings.collection.installedResult", { count, suffix: warning?"":t("settings.collection.startNormally") }))
@@ -868,21 +1040,33 @@ function Workshop(){
         <div className="caption"><strong>{t("import.readyToImport")}</strong><span>{t("import.heroCaption")}</span></div>
       </div>
     </section>}
-    {page==="Import vehicle"&&cars.some(c=>c.source&&!c.installed)&&<>
-      <div className="bar"><h2>{t("import.importsHeading")}</h2></div>{cards(cars.filter(c=>c.source&&!c.installed))}
-    </>}
-    <div className="bar"><h2>{page==="All Vehicles"?t("vehicle.allHeading"):t("vehicle.installedHeading")}{page==="Installed vehicles"&&data&&<small className="fleetCount">{installed.length} / {data.vehicle_limit}</small>}</h2>
-      <label><Search size={18}/><input aria-label={page==="All Vehicles"?t("vehicle.searchAll"):t("vehicle.searchInstalled")} placeholder={t("vehicle.searchPlaceholder")} value={query} onChange={e=>setQuery(e.target.value)}/></label>
-      <button className="refresh" title={t("vehicle.refreshFromDisk")} aria-label={t("vehicle.refreshFromDisk")} onClick={()=>run(t("vehicle.refreshing"),async()=>{await refresh()})}><RefreshCw size={17}/></button>
-      {page==="Import vehicle"&&<button className="outline" onClick={()=>{setPage("Installed vehicles");document.querySelector("main")?.scrollTo(0,0)}}>{t("vehicle.viewAll")} <ChevronRight size={16}/></button>}
-    </div>
-    {data&&!data.packaging&&<p>{t("vehicle.needGameFolder")}</p>}
-    {data?.packaging&&!data.online&&<p>{t("vehicle.needViseFolder")}</p>}
-    {visible.length?cards(visible.slice(0,page==="Import vehicle"?3:undefined)):<p>{data?t("vehicle.noMatching"):t("vehicle.readingPackages")}</p>}
+    {imports.length>0&&vehicleList("imports",imports,t("import.importsHeading"))}
+    {page==="All Vehicles"?vehicleList("all",shown,t("vehicle.allHeading")):vehicleList("installed",shown,t("vehicle.installedHeading"))}
     </>}
   </main>
+  <dialog className="deleteDialog" ref={bulkDialog} aria-labelledby="bulkDeleteTitle" aria-describedby="bulkDeleteRisk"
+    onCancel={e=>{if(deleting)e.preventDefault()}}>
+    <article>
+      <h2 id="bulkDeleteTitle">{t("bulk.deleteTitle",{count:chosen.length})}</h2>
+      <p id="bulkDeleteRisk" className="saveRisk">{t("bulk.deleteRisk")}</p>
+      <ul className="bulkList">{chosen.map(c=><li key={c.name}>
+        {c.image&&<img src={c.image} alt=""/>}
+        <div><strong>{title(c)}</strong><small>{c.name}</small></div>
+        <span>{c.installed?t("vehicle.status.installed"):t("vehicle.status.notInstalled")}</span>
+      </li>)}</ul>
+      <p>{t("bulk.deleteDescription")}</p>
+      {deleting&&<p role="status">{bulkProgress}</p>}
+      <div className="choiceActions">
+        <button disabled={deleting} onClick={()=>bulkDialog.current?.close()}>{t("common.cancel")}</button>
+        <button disabled={deleting||exclusive||!chosen.length} onClick={deletePicked}>
+          {deleting?<LoaderCircle className="spin" size={17}/>:<Trash2 size={17}/>}
+          {deleting?t("vehicle.busy.deleting"):t("vehicle.deleteDialog.confirm")}
+        </button>
+      </div>
+    </article>
+  </dialog>
   {choice&&<ImportChooser {...choice}/>}
-  {data&&limitReason&&<VehicleLimit data={data} reason={limitReason} dismiss={()=>setLimitReason(undefined)}/>}
+  {data&&limitReason&&<VehicleLimit data={data} reason={limitReason} dismiss={()=>setLimitReason(undefined)} expand={data.online&&!exclusive?installGameconfig:undefined}/>}
   <dialog className={"details vehicleDetails"+(canTune?" hasTabs":"")} ref={dialog} aria-label={selected?title(selected):undefined}
     onCancel={e=>{if(deleting||(labOpen&&busy))e.preventDefault();else if(labOpen&&e.target===e.currentTarget){e.preventDefault();setTuning("hidden")}else if(draft!==null && e.target===e.currentTarget){e.preventDefault();setDraft(null)}}}
     onClose={e=>{if(e.target===e.currentTarget)select(undefined)}}>
@@ -963,6 +1147,7 @@ function Workshop(){
       </article>}
       {tuning&&<div hidden={!labOpen} className="labView">
         <TuneCar key={selected.name+":"+(editVersions[selected.name]??0)} name={selected.name} visible={labOpen} installed={selected.installed}
+          handlingSupported={!selected.dimensions}
           opponents={cars.filter(c=>c.sourceReady&&!c.dimensions&&c.name!==selected.name).map(c=>({name:c.name,title:title(c)}))}
           busy={!!busy||!!editJob} queued={editJob?.changes}
           stage={editJob&&editJob!==packages.items[0]?t("queue.waitingKind",{kind:t(`queue.kind.${editJob.kind}`)}):jobStatus(selected.name)||stages[selected.name]}

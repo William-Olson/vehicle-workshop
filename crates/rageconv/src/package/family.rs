@@ -66,6 +66,7 @@ fn lamp_levels(d: &mut Doc, part: &mut [u8], name: &str, lamps: &lights::Lamps) 
     d.replace(&mut levels, 16, LAMP_LEVEL, 8, 4, &pack(list.into_iter().flat_map(|(k, v)| [k, v.to_bits()])));
     let types = d.ids(&link, 16);
     let mut own = light_types(types.clone(), &lamps.types);
+    own.iter_mut().for_each(|id| *id = lamps.headlight(*id));
     own.retain(|id| !lamps.unwanted.contains(id));
     if own != types {
         d.replace(&mut link, 16, 0x4a, 4, 4, &pack(own));
@@ -227,9 +228,15 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
         .ok_or("Missing body part")?;
     let old = u(part, 8);
     let mut part = part.to_vec();
+    // These optional prop sets have no drawable component of their own.
+    // They place loose objects at donor coordinates, even when the model's
+    // HAS_INTERIOR_EXTRAS flag is clear. Filter them like donor panels so
+    // profiles and weighted choices cannot put them back on the import.
+    let cabin = ["propset_interior", "propset_interior_seat", "propset_interior_door"].map(j);
+    let car = d.model(template).is_some_and(|(_, row)| u(row, 560) == 0);
     let mut visual: HashSet<_> = d
         .rows(0xcaef606, 72)
-        .filter(|(_, r)| u(r, 32) > 0)
+        .filter(|(_, r)| u(r, 32) > 0 || (car && cabin.contains(&u(r, 12))))
         .map(|(_, r)| u(r, 8))
         .collect();
     let sets: HashMap<_, _> = d
@@ -450,6 +457,43 @@ pub fn verify_links(d: &Doc, template: &str, name: &str) -> Result<()> {
             return Err(format!("{name}: missing family records {ty:08x}").into());
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+fn cabin_props_are_filtered_from_imports_only() -> Result<()> {
+    let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let mut d = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let cabin: HashSet<_> = d.rows(0xcaef606, 72)
+        .filter(|(_, p)| matches!(u(p, 12), 0xac89920d | 0x4acff0eb | 0xfc3062ec))
+        .map(|(_, p)| u(p, 8)).collect();
+    let slots = |doc: &Doc, model: &str| {
+        let (_, group) = doc.rows(0x78814510, 208).find(|(_, g)| q(g, 24) == h(model)).unwrap();
+        let parent = u(group, 8);
+        let mut refs = [doc.ids(group, 40), Vec::new(), Vec::new()];
+        for (_, profile) in doc.rows(0x51019114, 144).filter(|(_, p)| u(p, 16) == parent) {
+            refs[1].extend(doc.ids(profile, 32));
+        }
+        for (_, variant) in doc.rows(0xfc1c7000, 240).filter(|(_, v)| u(v, 12) == parent) {
+            for choice in doc.array(variant, 48, 64).chunks_exact(64) {
+                refs[2].extend(doc.array(choice, 8, 8).chunks_exact(8).map(|p| u(p, 0)));
+            }
+        }
+        refs
+    };
+    let stock = slots(&d, "dominator");
+    assert!(stock.iter().all(|list| list.iter().any(|k| cabin.contains(k))));
+    d.insert("dominator", "clean_gta5", false)?;
+    clone(&mut d, "dominator", "clean_gta5", false, &Default::default())?;
+    d.flush();
+    let out = Doc::new(d.data, 68, 0)?;
+    assert_eq!(slots(&out, "dominator"), stock);
+    let clean = slots(&out, "clean_gta5");
+    assert!(clean.iter().flatten().all(|k| !cabin.contains(k)));
+    // Retain ordinary cargo support. The spawn script handles loose junk.
+    assert!(out.rows(0xcaef606, 72).any(|(_, p)|
+        u(p, 12) == j("cargo") && clean[0].contains(&u(p, 8))));
     Ok(())
 }
 

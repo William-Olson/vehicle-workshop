@@ -1,15 +1,28 @@
 //! Port of rageconv/convert/.
 pub mod chunks;
+pub mod driver;
 pub mod entry;
 pub mod extras;
 pub mod geometry;
+pub mod glowing;
+pub mod ground;
 pub mod gunship;
+pub mod lamp_cover;
 pub mod lamp_glass;
 pub mod lamps;
+pub mod lens_colour;
+pub mod lenses;
+pub mod model_customizations;
+pub mod fixed_glass;
+pub mod mods;
 pub mod pipeline;
 pub mod plates;
+pub mod popup;
+pub mod shell;
 pub mod signals;
+mod squares;
 pub mod strays;
+pub mod tail_lamps;
 pub mod tangents;
 pub mod tank;
 pub mod wheels;

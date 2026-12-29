@@ -1,8 +1,16 @@
 use super::*;
-use rageconv::{container::rsc8::Rsc8, gta6::window_collision::WindowMover, hashes::bone_tag};
+use rageconv::{container::rsc8::Rsc8, convert::signals::Beams, hashes::bone_tag};
 type Bones = HashMap<String, (u32, String)>;
 pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
-    Ok(native_rig(bytes)?.0)
+    let (names, _) = joints(bytes)?;
+    Ok(names.iter()
+        .map(|(k, v, i)| {
+            (
+                k.clone(),
+                (*v, names.get(*i).map(|r| r.0.clone()).unwrap_or_default()),
+            )
+        })
+        .collect())
 }
 /// Name, tag and parent of every joint in the virtual data of a body file, and where the table of joints starts.
 fn joints(bytes: &[u8]) -> Result<(Vec<(String, u32, usize)>, usize)> {
@@ -32,31 +40,6 @@ fn joints(bytes: &[u8]) -> Result<(Vec<(String, u32, usize)>, usize)> {
         ));
     }
     Ok((names, a))
-}
-fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
-    let (names, a) = joints(bytes)?;
-    let mut movers = vec![];
-    for (index, (name, _, parent)) in names.iter().enumerate() {
-        let Some((door, _, _)) = names.get(*parent) else { continue };
-        if name.starts_with("window_") && name.ends_with("_mover") && door.starts_with("door_") {
-            let offset = a + 80 * index;
-            let component = |k: usize| f32::from_bits(u(bytes, offset + 4 * k));
-            movers.push(WindowMover {
-                name: name.clone(),
-                translation: [4, 5, 6].map(component),
-                rotation: [0, 1, 2, 3].map(component),
-            });
-        }
-    }
-    Ok((names
-        .iter()
-        .map(|(k, v, i)| {
-            (
-                k.clone(),
-                (*v, names.get(*i).map(|r| r.0.clone()).unwrap_or_default()),
-            )
-        })
-        .collect(), movers))
 }
 // Only override a donor's removable top when the source describes an
 // enclosed car. Missing metadata and movable roofs keep donor behavior.
@@ -129,7 +112,7 @@ fn rear_lamp(bone: &str) -> bool {
 
 #[test]
 fn only_paired_tail_and_brake_lamps_need_a_donor_with_rear_lamps() {
-    assert!(["taillight_l_strip", "brakelight_l"].iter().all(|n| rear_lamp(n)));
+    assert!(["taillight_l", "taillight_l_spare", "brakelight_l"].iter().all(|n| rear_lamp(n)));
     assert!(!["brakelight_m", "indicator_lr", "headlight_l", "reversinglight_l"].iter().any(|n| rear_lamp(n)));
 }
 
@@ -183,11 +166,17 @@ pub(super) const PLANE: u32 = 1;
 
 #[derive(Default)]
 pub(super) struct Fit {
+    steering: Option<rageconv::convert::driver::Steering>,
     plane: bool,
     source_layout: String,
     enclosed: bool,
+    roof: Option<roof::Source>,
     cabin: Option<rageconv::skeleton::derive::CabinLight>,
     front: lights::Positions,
+    pods: Option<rageconv::convert::popup::Pods>,
+    hinge: Option<roof::popup::Shared>,
+    spare_roof: bool,
+    windows: rageconv::gta6::window_tracks::Windows,
 }
 
 pub(super) fn select(
@@ -197,11 +186,13 @@ pub(super) fn select(
     layouts: &BTreeMap<String, Layout>,
 ) -> Result<(String, String, Fit)> {
     let src = source.join(format!("{base}_hi.yft"));
-    let input = rageconv::gta5::read_yft(if src.is_file() {
+    let mut input = rageconv::gta5::read_yft(if src.is_file() {
         src
     } else {
         source.join(format!("{base}.yft"))
     })?;
+    let split = rageconv::convert::fixed_glass::split_windows(base, &mut input.fragment.drawable);
+    let windows = || rageconv::gta6::window_tracks::Windows::measure(&input.fragment.drawable, split.front_vents);
     let source_rig = input
         .fragment
         .drawable
@@ -228,6 +219,7 @@ pub(super) fn select(
     let get = |key: &str| row.map(|n| text(n, key)).unwrap_or_default();
     let flags = |key: &str| get("flags").split_whitespace().any(|f| f == key);
     let source_layout = get("layout").to_owned();
+    let roof = roof::Source::find(source, base, get("animConvRoofDictName"), get("animConvRoofName"), bones);
     let tank = flags("FLAG_IS_TANK");
     let mut ty = get("type").trim_start_matches("VEHICLE_TYPE_");
     let class = match get("vehicleClass") {
@@ -256,7 +248,12 @@ pub(super) fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, front: front()?, ..Fit::default() }));
+            let pods = if row.is_none() && roof.is_none()
+                && all(&["wheel_lf","wheel_rf","wheel_lr","wheel_rr","door_dside_f","door_pside_f"])
+                && !names.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop")) {
+                rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable)
+            } else { None };
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { windows: windows(), source_layout, roof, front: front()?, pods, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -286,7 +283,7 @@ pub(super) fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, Fit { source_layout, front: front()?, ..Fit::default() })),
+        _ => return Ok(("banshee".into(), id, Fit { windows: windows(), source_layout, roof, front: front()?, ..Fit::default() })),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -428,7 +425,28 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
-    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
+    let steering = if kind == 0 && !tank {
+        rageconv::convert::driver::Steering::measure(&input.fragment.drawable)
+    } else {
+        None
+    };
+    // Some two-door cars with removable roof panels set HAS_NO_ROOF.
+    // Keep their roof flags, but require an entirely unused animation slot.
+    let open = flags("FLAG_HAS_NO_ROOF") && !flags("FLAG_EXTRAS_CONVERTIBLE")
+        && ["animConvRoofDictName","animConvRoofName"].iter().all(|k| get(k).is_empty() || get(k).eq_ignore_ascii_case("null"))
+        && !names.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop"));
+    let available = (enclosed || open) && roof.is_none() && kind == 0;
+    let hinge = if kind == 0 {
+        roof::popup::shared(&input.fragment.drawable, roof::popup::angle(source, &id))
+    } else { None };
+    let hinge = hinge.filter(|m| available ||
+        (m.name == "light_cover" && rageconv::gta6::popup_door::available(&input.fragment)));
+    let pods = if available && hinge.is_none() {
+        front.get("headlight_l").zip(front.get("headlight_r")).and_then(|(&l, &r)| {
+            mods::paired_pods(source, base, &input.fragment.drawable, [l, r])
+        }).or_else(|| rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable))
+    } else { None };
+    Ok((template, id, Fit { windows: windows(), plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof: available }))
 }
 /// The file with the car's own identity.
 ///
@@ -465,6 +483,9 @@ pub fn build(
     layouts: &BTreeMap<String, Layout>,
     settings: &handling::tuning::Settings,
     plate: Option<&plate::Plate>,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
+    paint: PaintChoice,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -481,7 +502,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -495,38 +516,74 @@ pub fn build(
     let dir = vi.join("native").join(&d.group);
     let body = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
         .into_iter().find(|path| path.is_file());
-    let (rig, movers) = match body {
-        Some(path) => native_rig(&fs::read(path)?)?,
+    let rig = match body {
+        Some(path) => native(&fs::read(path)?)?,
         None if settings.donor.is_some() => return Err(format!("Missing stock rig for {t}").into()),
         None => Default::default(),
     };
+    let movers = if car { windows.movers() } else { vec![] };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
+    options.mods = mods::resolve(source, base, selected_mods)?;
+    options.popup_pods = pods.filter(|plan| car && !options.mods.iter().any(|m|
+        m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&plan.bone))));
+    // Require the same unoccupied door and transverse hinge in every source file.
+    // The door can coexist with an actual convertible clip.
+    let hinge = hinge.filter(|motion| car && !options.mods.iter().any(|m|
+        m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&motion.name))));
+    if let Some(motion) = hinge.as_ref().filter(|m| m.name == "light_cover") {
+        if options.sources.iter().all(|file| rageconv::gta5::read_yft(file).is_ok_and(|f|
+            rageconv::gta6::popup_door::available(&f.fragment)
+            && roof::popup::shared(&f.fragment.drawable, Some(motion.degrees))
+                .is_some_and(|m| m.name == motion.name))) {
+            options.popup_door = Some(motion.degrees);
+        }
+    }
+    options.livery = mods::resolve_livery(source, selected_mods)?;
+    options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
+    options.livery_bg = mods::resolve_livery_bg(selected_mods);
+    options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
+    options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
+        .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
+    options.paint = paint;
     options.recover_physics = car;
+    options.driver_seat = steering.and_then(|s| s.fit(&t));
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);
     }
     options.high_beams = lights::high_beams(&front, |name| rig.contains_key(name));
+    options.beams = match options.high_beams {
+        // Some stock planes have the joint, but none of these has a light for it.
+        _ if plane || !rig.contains_key("headlight_l") => Beams::None,
+        Some(_) => Beams::LowAndHigh,
+        None => Beams::Low,
+    };
     if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
         options.cabin_light = cabin;
     }
     let marine = d.group.starts_with("boats_");
     let own_wheels = wheels::CUSTOM_WHEELS
-        && wheels::choice(source)? == wheels::Wheels::Own
+        && wheel_choice == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, scale))
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures))
         .flatten();
+    if let Some(own) = &assembly {
+        options.brake_inset = own.brake_inset;
+    }
     if car {
-        let widths = assembly.as_ref().map(|a| a.tyre_widths);
-        options.tyres = Some(rageconv::convert::wheels::TyreFit { widths, scale });
+        // The car's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
+        options.tyres = Some(match &assembly {
+            Some(own) => rageconv::convert::wheels::TyreFit { widths: Some(own.tyre_widths), scale: wheels::width_scale() },
+            None => rageconv::convert::wheels::TyreFit { widths: None, scale },
+        });
     }
     let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
@@ -565,15 +622,71 @@ pub fn build(
     let mut collision = json!({});
     let mut review = std::collections::BTreeSet::new();
     let mut flagged = 0;
+    let mut roof_channels = Vec::new();
+    let mut popup = false;
     for s in ["", "_hi", "_mid"] {
         let stem = format!("{name}{s}");
         let stored = fs::read(tmp.join(format!("{stem}.#ft")))?;
         let data = Rsc8::parse(&stored)?;
         // The game addresses the joints of all three files by number and crashes when a number does not exist.
-        let own = joints(&data.virtual_())?.0;
+        let mut body = data.virtual_();
+        let (own, table) = joints(&body)?;
+        // Never bind a controller to a missing or authored nonstandard mover.
+        for (pane, track) in rageconv::gta6::window_tracks::PANES.iter().zip(&mut windows.0) {
+            let mover = format!("{pane}_mover");
+            if !own.iter().any(|(name, _, parent)| name == pane && own.get(*parent).is_some_and(|p| p.0 == mover)) {
+                *track = None;
+            }
+        }
+        if car && s.is_empty() {
+            if let Some(src) = &roof {
+                let dict = format!("va_{name}");
+                match src.convert(&dict, &own, &body, table) {
+                    Ok(clip) => {
+                        write(format!("{dict}.zcd"), clip.bytes)?;
+                        roof_channels = clip.channels;
+                        println!("workshop:Converted retractable roof for {name}");
+                    }
+                    Err(err) => {
+                        let warning = format!("Skipped roof animation for {name}: {err}");
+                        println!("workshop:{warning}");
+                        fs::write(folder.join("rvr-roof.txt"), warning)?;
+                    }
+                }
+            } else if let Some(plan) = options.popup_pods.as_ref().filter(|_| own.iter().any(|j| j.0 == "vw_pod_l")) {
+                let dict = format!("va_{name}");
+                let clip = roof::popup::paired(plan, &dict, &own, &body, table)?;
+                write(format!("{dict}.zcd"), clip.bytes)?;
+                roof_channels = clip.channels;
+                popup = true;
+                println!("workshop:Converted paired pop-up headlights for {name}");
+            } else if let Some(motion) = hinge.as_ref().filter(|_| spare_roof && options.popup_door.is_none()) {
+                let angle = motion.degrees;
+                let dict = format!("va_{name}");
+                match roof::popup::convert(&dict, motion, &own, &body, table) {
+                    Ok(clip) => {
+                        write(format!("{dict}.zcd"), clip.bytes)?;
+                        roof_channels = clip.channels;
+                        popup = true;
+                        println!("workshop:Converted {angle:.2} degree pop-up headlights on {} for {name}", motion.name);
+                    }
+                    Err(err) => println!("workshop:Skipped pop-up headlights for {name}: {err}"),
+                }
+            }
+        }
+        if let Some(angle) = options.popup_door {
+            let pivot = own.iter().position(|j| j.0 == "door_dside_r").ok_or("Missing lamp pivot")?;
+            if !["headlight_l", "headlight_r"].iter().all(|k| own.iter().any(|j| j.0 == *k && j.2 == pivot)) {
+                return Err(format!("Detached pop-up headlights in {stem}").into());
+            }
+            if s.is_empty() {
+                println!("workshop:Converted {angle:.2} degree pop-up headlights on the rear-left door for {name}");
+            }
+        }
         if rig.get_or_insert_with(|| own.clone()) != &own {
             return Err(format!("{stem} has other joints than {name}").into());
         }
+        roof::enable_channels(&mut body, table, &roof_channels)?;
         let gpu = data.physical();
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
         if plate.is_some() {
@@ -598,7 +711,7 @@ pub fn build(
                 }
             }
         }
-        write(format!("{stem}.zft"), loose(98, data.virtual_(), &gpu))?;
+        write(format!("{stem}.zft"), loose(98, body, &gpu))?;
         delta += &format!("uniq u64 {:016x}\n", h(&stem));
         if !report["glowing_lamps"].is_null() {
             lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
@@ -611,6 +724,9 @@ pub fn build(
             }
             if !report["lamp_strips"].is_null() {
                 lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
+            }
+            if let Some(plan) = options.popup_pods.as_ref().filter(|_| popup) {
+                rageconv::convert::model_customizations::lamp_samples(plan, &mut lamps.positions, &mut lamps.strips);
             }
             // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
             if car {
@@ -671,6 +787,9 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if car && windows.0.iter().any(Option::is_some) {
+        ini += &format!("window_tracks = {}\n", serde_json::to_string(&windows)?);
+    }
     if let Some(axles) = axles {
         ini += &format!("wheel_axles = {}\n", serde_json::to_string(&axles)?);
     }
@@ -695,8 +814,16 @@ pub fn build(
     if options.aircraft_entries.is_some_and(|p| p.pilot_right) {
         ini.push_str("aircraft_entries = right_left\n");
     }
-    if enclosed {
+    if popup {
+        ini.push_str(if enclosed { "roof = fixed\n" } else { "roof = open\n" });
+        ini.push_str("popup_headlights = true\n");
+    } else if !roof_channels.is_empty() {
+        ini.push_str("roof = convertible\n");
+    } else if enclosed {
         ini.push_str("roof = fixed\n");
+    }
+    if options.popup_door.is_some() {
+        ini.push_str("popup_headlights = door_dside_r\n");
     }
     if handling == "private" {
         ini.push_str("family_handling = private\n");

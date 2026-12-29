@@ -31,6 +31,19 @@ fn material(
     bike_paint: Option<[u8; 3]>,
     paint_layer: Option<&str>,
 ) -> Material {
+    material_with(s, assets, None, paints, aircraft, bike_paint, paint_layer)
+}
+
+fn material_with(
+    s: &Shader,
+    assets: &HashMap<String, Texture>,
+    extra_assets: Option<&HashMap<String, Texture>>,
+    paints: &(String, String),
+    aircraft: bool,
+    bike_paint: Option<[u8; 3]>,
+    paint_layer: Option<&str>,
+) -> Material {
+    let lookup = |k: &str| extra_assets.and_then(|m| m.get(k)).or_else(|| assets.get(k));
     let key = s.name.as_deref().unwrap_or("");
     let sampler = |k: &str| {
         s.params
@@ -64,7 +77,7 @@ fn material(
         .unwrap_or_default();
     let supplied = std::collections::HashSet::from([name.clone()])
         .into_iter()
-        .filter(|s| assets.contains_key(s))
+        .filter(|s| lookup(s).is_some())
         .collect();
     let paint = key.contains("paint")
         || (key.ends_with("shuts")
@@ -84,7 +97,8 @@ fn material(
     let rgb =
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
     use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
-    let trim = shared_black_trim(s, assets);
+    let trim = shared_black_trim(s, assets)
+        .or_else(|| extra_assets.and_then(|m| shared_black_trim(s, m)));
     let chrome = rageconv::materials::mapping::polished_hardware(s, assets)
         || trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
@@ -92,7 +106,7 @@ fn material(
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
         );
     let decode = |name: &str| {
-        let t = assets.get(name)?;
+        let t = lookup(name)?;
         let (w, h) = (t.width as usize, t.height as usize);
         if w == 0 || h == 0 || w.max(h) > 8192 {
             return None;
@@ -113,12 +127,19 @@ fn material(
     // without a _sign_ name. Keep supplied bases, masks and swatches intact.
     let overlay = if paint {
         let second = sampler("DiffuseSampler2");
-        if second.contains("_sign_") {
-            let selected = paint_layer.or_else(|| {
-                bike_paint.filter(|_| key == "vehicle_paint3" && !secondary)
-                    .and_then(|rgb| rageconv::materials::mapping::bike_livery(&second, assets, rgb))
-            });
-            decode(selected.unwrap_or(&second))
+        if second.contains("_sign_")
+            || (key == "vehicle_paint4" && second == "blank"
+                && paint_layer == Some(rageconv::convert::mods::KIT_TEXTURE))
+        {
+            if paint_layer == Some("") {
+                None
+            } else {
+                let selected = paint_layer.or_else(|| {
+                    bike_paint.filter(|_| key == "vehicle_paint3" && !secondary)
+                        .and_then(|rgb| rageconv::materials::mapping::bike_livery(&second, assets, rgb))
+                });
+                decode(selected.unwrap_or(&second))
+            }
         } else if key == "vehicle_paint3"
             && sampler("DiffuseSampler") == "vehicle_generic_smallspecmap"
             && !assets.contains_key("vehicle_generic_smallspecmap")
@@ -135,8 +156,8 @@ fn material(
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
-    } else if paint {
-        if overlay.is_none() && paint_layer.is_none() {
+    } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
+        if paint && overlay.is_none() && paint_layer.is_none() {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -192,6 +213,78 @@ fn material(
         lit: key.contains("emissive") || key.contains("lightsemissive"),
     }
 }
+#[test]
+fn plain_mesh_trim_uses_primary_colour_only_for_the_shared_placeholder() {
+    use rageconv::value::{Dict, NdArray, Value};
+    let sample = |name: &str, channel: f32, assets: &HashMap<String, Texture>| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        let shader = Shader {
+            name: Some("vehicle_mesh".into()),
+            params: vec![
+                ShaderParam {
+                    name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![4], &[2., channel, channel, 0.])),
+                    ..Default::default()
+                },
+                ShaderParam {
+                    name: Some("DiffuseSampler".into()), value: Value::Dict(fields),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        material(&shader, assets, &("a51e23".into(), "c2c4c6".into()), false, None, None).color
+    };
+    let map = "vehicle_generic_smallspecmap";
+    let red = [165., 30., 35.];
+    let mut assets = HashMap::new();
+    assert_eq!(sample(map, 1., &assets), red);
+    assert_ne!(sample(map, 2., &assets), red);
+    assert_ne!(sample(map, 5., &assets), red);
+    assert_ne!(sample("fabric", 1., &assets), red);
+    assets.insert(map.into(), Texture::default());
+    assert_ne!(sample(map, 1., &assets), red);
+}
+
+#[test]
+fn kit_artwork_uses_the_empty_paint4_layer_only_when_selected() {
+    use rageconv::convert::mods::{kit_layer, KIT_TEXTURE};
+    use rageconv::value::{Dict, Value};
+    let mut fields = Dict::new();
+    fields.set("name", "blank");
+    let mut shader = Shader {
+        name: Some("vehicle_paint4".into()),
+        params: vec![ShaderParam {
+            name: Some("DiffuseSampler2".into()),
+            value: Value::Dict(fields),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut d = Drawable::default();
+    let tex = Texture {
+        width: 4, height: 4, dxgi_format: 28,
+        mips: vec![[0, 200, 230, 255].repeat(16)],
+        ..Default::default()
+    };
+    let assets = HashMap::from([(KIT_TEXTURE.to_string(), tex)]);
+    let paints = ("731488".into(), "000000".into());
+    let preview = |d: &Drawable, s: &Shader| material(s, &assets, &paints, false, None, kit_layer(d, s));
+    assert!(!preview(&d, &shader).uses_livery_uv);
+    d.extras.set("kit_livery", KIT_TEXTURE);
+    assert!(preview(&d, &shader).uses_livery_uv);
+    shader.name = Some("vehicle_paint1".into());
+    assert!(!preview(&d, &shader).uses_livery_uv);
+    shader.name = Some("vehicle_paint3".into());
+    assert!(!preview(&d, &shader).uses_livery_uv);
+    let mut sign = Dict::new();
+    sign.set("name", "lib_sign_1");
+    shader.params[0].value = Value::Dict(sign);
+    assert!(preview(&d, &shader).uses_livery_uv);
+    assert!(!preview(&Drawable::default(), &shader).uses_livery_uv);
+}
+
 #[test]
 fn paint3_uses_secondary_uvs_only_when_the_overlay_is_selected() {
     use rageconv::value::{Dict, Value};
@@ -588,7 +681,7 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
     out.finish()?;
     Ok(())
 }
-fn preview_fragment(source: &Path) -> Result<Fragment> {
+fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
         eprintln!("LOD {level}: removed isolated triangle far outside the vehicle");
@@ -607,6 +700,15 @@ fn preview_fragment(source: &Path) -> Result<Fragment> {
         eprintln!("Omitted script extra below both tires: {extra}");
     }
     let mut report = ConversionReport::default();
+    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
+    let mod_atts = crate::package::mods::resolve(folder, model, &saved_mods)?;
+    if !mod_atts.is_empty() {
+        rageconv::convert::mods::apply_mods(&mut fragment, &source.to_string_lossy(), &mod_atts, None, &mut report)?;
+    }
+    rageconv::convert::mods::hide_bones(&mut fragment, &crate::package::mods::resolve_hidden_extras(&saved_mods));
+    let shells = rageconv::convert::shell::find_shells(folder, model);
+    let shells = crate::package::mods::remaining_shells(folder, model, &saved_mods, shells)?;
+    rageconv::convert::shell::attach_shells(&mut fragment, &shells, source, &mut report);
     let drawable = &mut fragment.drawable;
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
         .flat_map(|m| &mut m.geometries)
@@ -630,8 +732,10 @@ fn preview_filters_grounded_bike_extras_before_rendering() {
     let hidden = rageconv::convert::extras::omit_grounded_extras(&mut expected, &path).unwrap();
     assert_eq!(hidden, ["extra_7"]);
     assert!(triangles(&expected) < original);
+    let folder = path.parent().unwrap_or(&path);
+    let model = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     assert_eq!(
-        triangles(&preview_fragment(&path).unwrap()),
+        triangles(&preview_fragment(&path, folder, model.trim_end_matches("_hi")).unwrap()),
         triangles(&expected)
     );
 }
@@ -648,7 +752,7 @@ pub fn run(folder: &Path) -> Result<()> {
         folder.join(format!("{model}.yft"))
     };
     let saved = crate::package::plate::load(&folder.join(crate::package::plate::FILE))?;
-    let mut f = preview_fragment(&source)?;
+    let mut f = preview_fragment(&source, folder, model)?;
     let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
     let names: Vec<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
@@ -700,16 +804,30 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let local = style::local_finish(folder, model, d, &assets);
-    let paints = if let Some([p, s]) = local.factory_pair {
+    let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
+    let mut paints = if let Some([p, s]) = local.factory_pair {
         let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
         (hex(p), hex(s))
     } else {
         style::paints(folder, model, None, &names)
     };
     let dashboard = style::dashboard_paint(folder, model);
-    let pearl = style::car_pearl(folder, model);
-    let secondary = local.factory_pair.map(|p| p[1]).or_else(|| style::fixed_car_paints(folder, model)[1]);
+    let [authored, mut secondary] = local.factory_pair.map(|pair| pair.map(Some))
+        .unwrap_or_else(|| style::fixed_car_paints(folder, model));
+    if let Some([r, g, b]) = picked {
+        let hex = format!("{r:02x}{g:02x}{b:02x}");
+        if paints.0 == paints.1 {
+            paints.1 = hex.clone();
+        }
+        paints.0 = hex;
+        if secondary.is_some() && secondary == authored {
+            secondary = picked;
+        }
+    }
+    let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
+    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
+    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
     let mats: Vec<_> = d
         .shaders
         .iter()
@@ -722,7 +840,9 @@ pub fn run(folder: &Path) -> Result<()> {
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
-            let layer = local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
+            let layer = rageconv::convert::mods::kit_layer(d, s)
+                .or(selected_livery.as_deref())
+                .or_else(|| local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str));
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
             if let Some(tint) = style::mesh_tint(s, secondary, dashboard) {
                 if let Some((_, _, data)) = &mut m.tex {
@@ -881,5 +1001,328 @@ pub fn run(folder: &Path) -> Result<()> {
         fs::rename(f.path(), gallery.join(f.file_name()))?
     }
     fs::copy(gallery.join("quarter-card.png"), folder.join("preview.png"))?;
+    Ok(())
+}
+
+fn save_rgb(path: &Path, img: &[u8], w: u32, h: u32) -> Result<()> {
+    let mut png = png::Encoder::new(fs::File::create(path)?, w, h);
+    png.set_color(png::ColorType::Rgb);
+    png.set_compression(png::Compression::Fast);
+    png.write_header()?.write_image_data(img)?;
+    Ok(())
+}
+
+fn part_meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
+    let lod = d
+        .lods
+        .get(1)
+        .and_then(|l| l.as_ref())
+        .filter(|l| !l.models.is_empty())
+        .or_else(|| d.lods.iter().flatten().find(|l| !l.models.is_empty()));
+    lod.into_iter()
+        .flat_map(|l| &l.models)
+        .flat_map(|m| &m.geometries)
+        .filter(|g| g.vertices.count() > 0 && g.indices.size() >= 3)
+}
+
+fn extra_draws(d: &Drawable, bone_name: &str) -> Vec<Draw> {
+    let Some(bones) = d.skeleton.as_ref().map(|s| s.bones.as_slice()) else {
+        return vec![];
+    };
+    let mut keep = std::collections::BTreeSet::new();
+    for (i, b) in bones.iter().enumerate() {
+        if b.name.eq_ignore_ascii_case(bone_name) {
+            keep.insert(i as i64);
+        }
+    }
+    if keep.is_empty() {
+        return vec![];
+    }
+    loop {
+        let mut added = false;
+        for (i, b) in bones.iter().enumerate() {
+            let idx = i as i64;
+            if !keep.contains(&idx) && b.parent >= 0 && keep.contains(&b.parent) {
+                keep.insert(idx);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let Some(lod) = d.lods.iter().flatten().find(|l| !l.models.is_empty()) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for m in &lod.models {
+        for g in &m.geometries {
+            if g.vertices.count() == 0 || g.indices.size() < 3 {
+                continue;
+            }
+            if !m.skinned {
+                if keep.contains(&m.bone_index) {
+                    out.push(geometry(g, [0.; 3], false));
+                }
+                continue;
+            }
+            let (Some(bi), Some(bw), Some(pal)) = (
+                g.vertices.blend_indices.as_ref(),
+                g.vertices.blend_weights.as_ref(),
+                g.bone_palette.as_ref(),
+            ) else {
+                if keep.contains(&m.bone_index) {
+                    out.push(geometry(g, [0.; 3], false));
+                }
+                continue;
+            };
+            let n = g.vertices.count();
+            let k = bw.shape[1];
+            let ki = bi.shape[1];
+            let mut draw = geometry(g, [0.; 3], false);
+            draw.faces.retain(|&[a, b, c]| {
+                [a, b, c].into_iter().any(|vi| {
+                    if vi >= n {
+                        return false;
+                    }
+                    let mut best_slot = 0usize;
+                    let mut best_w = -1i128;
+                    for s in 0..k {
+                        let w = bw.get_int(vi * k + s);
+                        if w > best_w {
+                            best_w = w;
+                            best_slot = s;
+                        }
+                    }
+                    if best_w <= 0 {
+                        return false;
+                    }
+                    let p_idx = bi.get_int(vi * ki + best_slot) as usize;
+                    pal.get(p_idx).is_some_and(|&bone_idx| keep.contains(&bone_idx))
+                })
+            });
+            if !draw.faces.is_empty() {
+                out.push(draw);
+            }
+        }
+    }
+    out
+}
+
+pub fn render_mods(folder: &Path) -> Result<()> {
+    let model = folder
+        .file_name()
+        .and_then(|x| x.to_str())
+        .ok_or("No model name")?;
+    let entries = crate::package::mods::preview_entries(folder)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let out_dir = folder.join("preview").join("mods");
+    fs::create_dir_all(&out_dir)?;
+    let pending: Vec<_> = entries
+        .into_iter()
+        .filter(|e| !out_dir.join(format!("{}.png", e.thumb_name)).is_file())
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let mut assets = HashMap::new();
+    let mut paths = fs::read_dir(folder)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort_by_key(|p| {
+        (
+            p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(model)),
+            p.clone(),
+        )
+    });
+    for p in paths {
+        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ytd")) {
+            for tex in rageconv::gta5::read_ytd(p)?.textures.into_iter().flatten() {
+                if let Some(n) = &tex.name {
+                    assets.insert(n.to_lowercase(), tex);
+                }
+            }
+        }
+    }
+    let paints = style::paints(folder, model, None, &[]);
+    let base_extra: Option<(Drawable, Vec<Material>)> = if pending.iter().any(|e| e.extra_bone.is_some()) {
+        let hi = folder.join(format!("{model}_hi.yft"));
+        let src = if hi.is_file() { hi } else { folder.join(format!("{model}.yft")) };
+        if src.is_file() {
+            let mut d = rageconv::gta5::read_yft(&src)?.fragment.drawable;
+            let mut embedded = HashMap::new();
+            for t in &d.embedded_textures {
+                if let Some(n) = &t.name {
+                    embedded.insert(n.to_lowercase(), t.clone());
+                }
+            }
+            let mats = d
+                .shaders
+                .iter()
+                .map(|s| material_with(s, &assets, Some(&embedded), &paints, false, None, None))
+                .collect();
+            d.embedded_textures.clear();
+            Some((d, mats))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let default_threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 4);
+    let workers = std::env::var("RAGECONV_RENDER_THREADS")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(default_threads)
+        .clamp(1, 16);
+
+    for batch in pending.chunks(workers) {
+        if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Preview cancelled".into());
+        }
+        std::thread::scope(|scope| -> Result<()> {
+            let jobs: Vec<_> = batch
+                .iter()
+                .map(|entry| {
+                    let assets = &assets;
+                    let paints = &paints;
+                    let base_extra = &base_extra;
+                    let out_dir = &out_dir;
+                    scope.spawn(move || -> std::result::Result<(), String> {
+                        if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        if let Some(extra_name) = &entry.extra_bone {
+                            let Some((base_d, base_mats)) = base_extra else {
+                                return Ok(());
+                            };
+                            let mut draws = extra_draws(base_d, extra_name);
+                            draws.retain(|d| d.mat < base_mats.len() && !d.faces.is_empty());
+                            if draws.is_empty() || CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            draws.sort_by_key(|d| base_mats[d.mat].glass);
+                            let floor = studio::Floor::new(&draws, base_mats);
+                            let img = studio::render_part(&draws, base_mats, entry.angle, 640, 320, &floor);
+                            if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            let tmp_path = out_dir.join(format!("{}.tmp.png", entry.thumb_name));
+                            let final_path = out_dir.join(format!("{}.png", entry.thumb_name));
+                            save_rgb(&tmp_path, &img, 640, 320).map_err(|e| e.to_string())?;
+                            fs::rename(tmp_path, final_path).map_err(|e| e.to_string())?;
+                            return Ok(());
+                        }
+                        let kit = if entry.kit_livery {
+                            rageconv::convert::mods::kit_artwork(&entry.model_paths[0])?
+                        } else {
+                            None
+                        };
+                        if let Some(tex) = kit.as_ref().or_else(|| {
+                            assets.get(&entry.livery_texture.as_ref()?.to_ascii_lowercase())
+                        }) {
+                            let Some(m0) = tex.mips.first() else {
+                                return Ok(());
+                            };
+                            let Ok(dec) = rageconv::textures::decode::decode_rgba(
+                                m0,
+                                tex.width as usize,
+                                tex.height as usize,
+                                tex.dxgi_format,
+                            ) else {
+                                return Ok(());
+                            };
+                            let (tw, th) = (tex.width.max(1) as usize, tex.height.max(1) as usize);
+                            let (w, h) = (640usize, 320usize);
+                            let mut img = vec![0u8; w * h * 3];
+                            for px in img.chunks_exact_mut(3) {
+                                px[0] = 28;
+                                px[1] = 31;
+                                px[2] = 36;
+                            }
+                            let scale = ((w - 32) as f32 / tw as f32).min((h - 32) as f32 / th as f32);
+                            let dw = ((tw as f32 * scale).round() as usize).clamp(1, w);
+                            let dh = ((th as f32 * scale).round() as usize).clamp(1, h);
+                            let ox = (w - dw) / 2;
+                            let oy = (h - dh) / 2;
+                            for dy in 0..dh {
+                                let sy = (dy * th / dh).min(th - 1);
+                                for dx in 0..dw {
+                                    let sx = (dx * tw / dw).min(tw - 1);
+                                    let si = (sy * tw + sx) * 4;
+                                    let a = dec.data[si + 3] as u16;
+                                    // Composite over a light-silver paint swatch so transparent decals stand out.
+                                    let bg = 210u16;
+                                    let di = ((oy + dy) * w + (ox + dx)) * 3;
+                                    img[di] = ((bg * (255 - a) + dec.data[si] as u16 * a) / 255) as u8;
+                                    img[di + 1] = ((bg * (255 - a) + dec.data[si + 1] as u16 * a) / 255) as u8;
+                                    img[di + 2] = ((bg * (255 - a) + dec.data[si + 2] as u16 * a) / 255) as u8;
+                                }
+                            }
+                            let tmp_path = out_dir.join(format!("{}.tmp.png", entry.thumb_name));
+                            let final_path = out_dir.join(format!("{}.png", entry.thumb_name));
+                            save_rgb(&tmp_path, &img, w as u32, h as u32).map_err(|e| e.to_string())?;
+                            fs::rename(tmp_path, final_path).map_err(|e| e.to_string())?;
+                            return Ok(());
+                        }
+                        let mut part_assets = HashMap::new();
+                        let mut mats = Vec::new();
+                        let mut draws = Vec::new();
+                        for path in &entry.model_paths {
+                            if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            let frag = rageconv::gta5::read_yft(path)
+                                .map_err(|e| format!("{}: {e:?}", path.display()))?
+                                .fragment;
+                            for t in &frag.drawable.embedded_textures {
+                                if let Some(n) = &t.name {
+                                    part_assets.insert(n.to_lowercase(), t.clone());
+                                }
+                            }
+                            let shader_offset = mats.len();
+                            for s in &frag.drawable.shaders {
+                                mats.push(material_with(s, assets, Some(&part_assets), paints, false, None, None));
+                            }
+                            for g in part_meshes(&frag.drawable) {
+                                let mut draw = geometry(g, [0.; 3], false);
+                                draw.mat += shader_offset;
+                                draws.push(draw);
+                            }
+                        }
+                        draws.retain(|d| d.mat < mats.len() && !d.faces.is_empty());
+                        if draws.is_empty() || CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        draws.sort_by_key(|d| mats[d.mat].glass);
+                        let floor = studio::Floor::new(&draws, &mats);
+                        let img = studio::render_part(&draws, &mats, entry.angle, 640, 320, &floor);
+                        if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        let tmp_path = out_dir.join(format!("{}.tmp.png", entry.thumb_name));
+                        let final_path = out_dir.join(format!("{}.png", entry.thumb_name));
+                        save_rgb(&tmp_path, &img, 640, 320).map_err(|e| e.to_string())?;
+                        fs::rename(tmp_path, final_path).map_err(|e| e.to_string())?;
+                        Ok(())
+                    })
+                })
+                .collect();
+            for job in jobs {
+                match job.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eprintln!("Mod thumbnail skipped: {e}"),
+                    Err(_) => eprintln!("Mod thumbnail worker panicked"),
+                }
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }

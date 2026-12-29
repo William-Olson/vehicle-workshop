@@ -15,4 +15,4 @@ about: Report a problem importing, installing or using a vehicle.
 **Other observations**
 
 
-**Runner and version (VODKA, VIctory Suspect or Darner)**
+**Runner and version (VODKA, Vodka Continued, VIctory Suspect, Darner, LarpMoreBetter or Coroq)**

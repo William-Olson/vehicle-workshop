@@ -50,14 +50,14 @@
     "backgroundTasks": "Background tasks"
   },
   "import": {
-    "dropPrompt": "Drop a ZIP, 7z, RAR or vehicle files here",
+    "dropPrompt": "Drop a ZIP, OIV, 7z, RAR or vehicle files here",
     "browseFiles": "Browse files",
     "supportedFormats": "GTA V add-on RPF or loose .yft, .ytd and .meta files.",
     "heroTitle": "Import A Vehicle",
     "readyToImport": "READY TO IMPORT",
     "heroCaption": "Local library · No game files changed",
     "importsHeading": "Imports",
-    "dropSingleArchive": "Drop one ZIP, 7z or RAR archive at a time.",
+    "dropSingleArchive": "Drop one ZIP, OIV, 7z or RAR archive at a time.",
     "openingArchive": "Opening archive",
     "findingVehicles": "Finding vehicles…",
     "importingVehicles": "Importing vehicles…",
@@ -180,6 +180,7 @@
       "Handling": "Handling",
       "Handling and design": "Handling and design",
       "Apply design": "Apply design",
+      "Apply mods": "Apply mods",
       "Apply plate": "Apply plate",
       "Restore plates": "Restore plates"
     },
@@ -271,6 +272,17 @@
       "choose": "Choose game folder",
       "choosing": "Choosing game"
     },
+    "gameconfig": {
+      "browser": "The Workshop menu raises the pool to 512 slots at startup on GTA VI 1.0.2.1. Up to {{limit}} slots are available for Workshop vehicles.",
+      "pending": "Your next vehicle install will update the menu automatically. To update now, open Setup.",
+      "restore": "You have more than {{limit}} vehicles installed. Update the Workshop menu or restore a compatible gameconfig before starting GTA VI.",
+      "title": "Vehicle limit",
+      "description": "The stock limit is {{stock}} vehicles. To raise it to {{limit}}, close GTA VI and choose your original 1.0.2.1 gameconfig binary export. Workshop installs a patched copy in the VISE mods folder.",
+      "choose": "Choose gameconfig",
+      "active": "The installed gameconfig has {{pool}} vehicle slots. Workshop can use up to {{limit}} of them.",
+      "unreadable": "Workshop couldn’t verify mods/platform/data/gameconfig.zmt. The file is unchanged. Workshop will use the stock limit of {{limit}} vehicles.",
+      "verifyError": "Could not verify gameconfig in the selected VISE folder."
+    },
     "conversion": {
       "title": "Conversion",
       "status": "VISE packaging {{packaging}} · Gallery rendering {{previews}}"
@@ -301,6 +313,13 @@
       "ariaLabel": "Wheel width percentage",
       "reset": "Reset to 100%",
       "saveFailed": "Workshop could not save your wheel width preference."
+    },
+    "modRenderThreads": {
+      "title": "Mod preview render threads",
+      "description": "Maximum number of worker threads (1–16) used when rendering standalone modification thumbnails.",
+      "ariaLabel": "Mod preview render threads",
+      "reset": "Reset to 4",
+      "saveFailed": "Workshop could not save your render thread preference."
     },
     "viseFolder": {
       "title": "VISE vehicles folder",
@@ -547,6 +566,80 @@
     "design": "Design",
     "resetHandling": "Reset handling"
   },
+  "mods": {
+    "title": "Mods",
+    "categories": "Mod categories",
+    "stock": "Stock",
+    "stockHelp": "Keep the factory original part",
+    "none": "None",
+    "noneHelp": "Disable livery overlay and keep paintable finish only",
+    "liveryMode": {
+      "title": "Livery Color Mode",
+      "help": "Choose whether the selected livery keeps fixed colors or tints with car paint",
+      "auto": "Auto",
+      "fixed": "Non-paintable (Fixed)",
+      "paintable": "Paintable"
+    },
+    "liveryBg": {
+      "title": "Transparent Base Color"
+    },
+    "extras": {
+      "allOn": "All enabled",
+      "hidden": "Hidden: {{list}}",
+      "summary": "{{enabled}} / {{total}} extras enabled",
+      "help": "Uncheck extras to remove them from the converted vehicle"
+    },
+    "reset": "Reset mods",
+    "restoreStock": "All stock",
+    "renderingPreview": "Rendering preview...",
+    "wheels": {
+      "title": "Wheels",
+      "own": "Original Rims (Default)",
+      "ownHelp": "Convert the car's own GTA V rims with GTA VI stock tires",
+      "stock": "Donor Stock Wheels",
+      "stockHelp": "Use the GTA VI donor's full rim and tire set (fixes rim-tire gaps)"
+    },
+    "types": {
+      "VMT_SPOILER": "Spoiler",
+      "VMT_BUMPER_F": "Front Bumper",
+      "VMT_BUMPER_R": "Rear Bumper",
+      "VMT_SKIRT": "Side Skirts",
+      "VMT_EXHAUST": "Exhaust",
+      "VMT_CHASSIS": "Chassis / Roll Cage",
+      "VMT_CHASSIS2": "Arch Covers",
+      "VMT_CHASSIS3": "Aerials",
+      "VMT_CHASSIS4": "Trim",
+      "VMT_CHASSIS5": "Tank",
+      "VMT_DOOR_L": "Doors",
+      "VMT_DOOR_R": "Right Door",
+      "VMT_GRILL": "Grille",
+      "VMT_BONNET": "Hood",
+      "VMT_WING_L": "Left Fender",
+      "VMT_WING_R": "Right Fender",
+      "VMT_ROOF": "Roof",
+      "VMT_PLTHOLDER": "Plate Holder",
+      "VMT_PLTVANITY": "Vanity Plate",
+      "VMT_INTERIOR1": "Trim Design",
+      "VMT_INTERIOR2": "Ornaments",
+      "VMT_INTERIOR3": "Dashboard",
+      "VMT_INTERIOR4": "Dials",
+      "VMT_INTERIOR5": "Door Speakers",
+      "VMT_SEATS": "Seats",
+      "VMT_STEERING": "Steering Wheel",
+      "VMT_KNOB": "Shifter Levers",
+      "VMT_PLAQUE": "Plaques",
+      "VMT_ICE": "Speakers",
+      "VMT_TRUNK": "Trunk",
+      "VMT_HYDRO": "Hydraulics",
+      "VMT_ENGINEBAY1": "Engine Block",
+      "VMT_ENGINEBAY2": "Air Filters",
+      "VMT_ENGINEBAY3": "Engine Fittings",
+      "VMT_LIVERY_MOD": "Livery",
+      "WORKSHOP_LIVERY": "Paint Livery",
+      "WORKSHOP_EXTRA": "Extras",
+      "VMT_WHEELS_REAR_OR_HYDRAULICS": "Rear Wheels / Hydraulics"
+    }
+  },
   "transmission": {
     "reverse": "Reverse",
     "gear": "Gear {{num}}",
@@ -632,11 +725,11 @@
       "title": "Welcome to Vehicle Workshop",
       "subtitle": "Get ready to bring your vehicles into GTA VI.",
       "checking": "Checking your installation…",
-      "runnerName": "VODKA, VIctory Suspect or Darner",
+      "runnerName": "VODKA, Vodka Continued, VIctory Suspect, Darner, LarpMoreBetter or Coroq",
       "selected": "Selected",
       "detected": "Detected",
       "folderNeeded": "Folder needed",
-      "locatePrompt": "Choose the installation folder containing vodka.exe, victory-suspect.exe or darner.exe.",
+      "locatePrompt": "Choose the folder containing vodka.exe, vodka-continued.exe, victory-suspect.exe or darner.exe. For LarpMoreBetter, choose the launcher folder or its bin subfolder. For Coroq, add VISE as a script hook first, then choose the Coroq folder.",
       "choosingFolder": "Choosing folder…",
       "changeFolder": "Change folder",
       "locateRunner": "Locate runner",
@@ -655,13 +748,13 @@
       "stateInstalled": "Installed",
       "stateDifferent": "Different version",
       "stateNotInstalled": "Not installed",
-      "browserDesc": "Browse vehicles and use Spawn inside from the VISE menu.",
+      "browserDesc": "Workshop installs this menu with your vehicles. In Pause → Vehicle Workshop → Options, choose Transporter, Lightning or Instant.",
       "vtolDesc": "Switch flight modes with E or hold L3 for 0.65 seconds. Workshop installs this plugin automatically with supported aircraft.",
       "updateAction": "Update",
       "installAction": "Install",
       "updatingPlugin": "Updating plugin…",
       "installingPlugin": "Installing plugin…",
-      "installVisePrompt": "Close the game. Workshop will download the latest stable VISE release from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.",
+      "installVisePrompt": "Close the game. Workshop will download the latest stable VISE release from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the Workshop menu and the VTOL switch.",
       "installingVise": "Installing VISE…",
       "installViseButton": "Download & install VISE",
       "checkingShort": "Checking…",
@@ -681,6 +774,21 @@
     "restore": "Restore imported names",
     "invalid": "Use printable text up to 255 UTF-8 bytes per line.",
     "check": "Check car identifier"
+  },
+  "paint": {
+    "title": "Paint",
+    "original": "Keep original color",
+    "originalHelp": "The car keeps the paint it was made with.",
+    "unlocked": "Unlock all paint colors",
+    "unlockedHelp": "The car can be resprayed in the game.",
+    "colour": "Set a color",
+    "colourHelp": "The body always has the color you pick.",
+    "carsOnly": "Paint can only be changed on cars.",
+    "notFixed": "This car can already be resprayed in the game, so there is nothing to unlock.",
+    "code": "Color code",
+    "swatches": "Common colors",
+    "reset": "Reset edits",
+    "invalid": "Enter a color as # and six digits, for example #c00e1a."
   },
   "plate": {
     "title": "License plate",
@@ -719,5 +827,19 @@
     "galleryRetry": "Retry gallery",
     "galleryError": "Gallery render failed. {{error}}",
     "galleryUpdated": "Vehicle updated. Gallery render failed. {{error}}"
+  },
+  "bulk": {
+    "select": "Select vehicles · {{list}}",
+    "exit": "Exit selection (Esc)",
+    "selectAll": "Select all",
+    "count": "{{count}} selected",
+    "install": "Install ({{count}})",
+    "delete": "Delete ({{count}})",
+    "limit": "Not enough free vehicle slots. Slots available: {{free}}. Select fewer vehicles.",
+    "deleteTitle": "Delete selected vehicles ({{count}})?",
+    "deleteRisk": "Did you register any of these in-game? Deleting a registered vehicle can corrupt your save and prevent it from loading. Choose Cancel if you registered one or you’re unsure.",
+    "deleteDescription": "Installed vehicles are uninstalled first. Imported files, previews, converted packages and saved names are permanently removed. Your original archives stay untouched.",
+    "progress": "Deleting {{current}} of {{total}}: {{title}}",
+    "failed": "Could not delete {{count}}. {{details}}"
   }
 }

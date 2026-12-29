@@ -50,14 +50,14 @@
     "backgroundTasks": "后台任务"
   },
   "import": {
-    "dropPrompt": "将 ZIP、7z、RAR 或载具文件拖放到此处",
+    "dropPrompt": "将 ZIP、OIV、7z、RAR 或载具文件拖放到此处",
     "browseFiles": "浏览文件",
     "supportedFormats": "支持 GTA V 附加 RPF 或散装 .yft、.ytd、.meta 载具文件。",
     "heroTitle": "导入载具",
     "readyToImport": "准备导入",
     "heroCaption": "本地库 · 不修改游戏原文件",
     "importsHeading": "已导入",
-    "dropSingleArchive": "每次请仅拖放一个 ZIP、7z 或 RAR 压缩包。",
+    "dropSingleArchive": "每次请仅拖放一个 ZIP、OIV、7z 或 RAR 压缩包。",
     "openingArchive": "正在打开压缩包",
     "findingVehicles": "正在查找载具…",
     "importingVehicles": "正在导入载具…",
@@ -180,6 +180,7 @@
       "Handling": "调校操控",
       "Handling and design": "调校操控和外观",
       "Apply design": "应用外观",
+      "Apply mods": "应用改装件",
       "Apply plate": "应用车牌",
       "Restore plates": "恢复车牌"
     },
@@ -271,6 +272,17 @@
       "choose": "选择游戏文件夹",
       "choosing": "正在选择游戏"
     },
+    "gameconfig": {
+      "browser": "Workshop 菜单会在 GTA VI 1.0.2.1 启动时将载具容量扩展至 512 个名额，其中最多 {{limit}} 个可用于 Workshop 载具。",
+      "pending": "下次安装载具时将自动更新菜单。如需立即更新，请打开安装设置。",
+      "restore": "已安装的载具超过 {{limit}} 辆。请在启动 GTA VI 前更新 Workshop 菜单或恢复兼容的 gameconfig。",
+      "title": "载具数量上限",
+      "description": "默认上限为 {{stock}} 辆。若要将上限提高至 {{limit}} 辆，请关闭 GTA VI 并选择从 1.0.2.1 版本导出的原始 gameconfig 二进制文件。Workshop 会将修改后的副本安装到 VISE 的 mods 文件夹。",
+      "choose": "选择 gameconfig",
+      "active": "已安装的 gameconfig 提供 {{pool}} 个载具槽位，Workshop 最多可使用其中的 {{limit}} 个。",
+      "unreadable": "Workshop 无法验证 mods/platform/data/gameconfig.zmt。文件未被修改，将使用默认上限（{{limit}} 辆）。",
+      "verifyError": "无法验证所选 VISE 文件夹中的 gameconfig。"
+    },
     "conversion": {
       "title": "转换",
       "status": "VISE 打包 {{packaging}} · 图库渲染 {{previews}}"
@@ -301,6 +313,13 @@
       "ariaLabel": "轮毂宽度百分比",
       "reset": "重置为 100%",
       "saveFailed": "Workshop 无法保存你的轮毂宽度偏好设置。"
+    },
+    "modRenderThreads": {
+      "title": "改装件预览渲染线程数",
+      "description": "生成独立改装件缩略图时使用的最大后台工作线程数（1–16）。",
+      "ariaLabel": "改装件预览渲染线程数",
+      "reset": "重置为 4",
+      "saveFailed": "Workshop 无法保存你的渲染线程数设置。"
     },
     "viseFolder": {
       "title": "VISE 载具文件夹",
@@ -547,6 +566,80 @@
     "design": "外观",
     "resetHandling": "重置操控"
   },
+  "mods": {
+    "title": "改装",
+    "categories": "改装类别",
+    "stock": "原装",
+    "stockHelp": "保留原厂原装部件",
+    "none": "无",
+    "noneHelp": "完全禁用涂装，仅保留可改色车漆层",
+    "liveryMode": {
+      "title": "涂装改色模式",
+      "help": "选择涂装是保持固定原色，还是在游戏内随车漆改色",
+      "auto": "自动",
+      "fixed": "不可改色（固定原色）",
+      "paintable": "可改色"
+    },
+    "liveryBg": {
+      "title": "透明区域底色"
+    },
+    "extras": {
+      "allOn": "全部开启",
+      "hidden": "已关闭: {{list}}",
+      "summary": "已启用 {{enabled}} / {{total}} 项附件",
+      "help": "取消勾选的附件将在转换与预览中移除"
+    },
+    "reset": "重置改装",
+    "restoreStock": "全部原装",
+    "renderingPreview": "正在渲染预览图...",
+    "wheels": {
+      "title": "车轮",
+      "own": "原车轮毂（默认）",
+      "ownHelp": "转换原车 GTA5 轮毂并搭配 GTA6 参考轮胎",
+      "stock": "供体原厂轮毂",
+      "stockHelp": "使用 GTA6 供体整套原厂轮毂与轮胎（可解决轮毂和轮胎间的缝隙）"
+    },
+    "types": {
+      "VMT_SPOILER": "尾翼",
+      "VMT_BUMPER_F": "前保险杠",
+      "VMT_BUMPER_R": "后保险杠",
+      "VMT_SKIRT": "侧裙",
+      "VMT_EXHAUST": "排气管",
+      "VMT_CHASSIS": "防滚架 / 车架",
+      "VMT_CHASSIS2": "轮眉",
+      "VMT_CHASSIS3": "天线",
+      "VMT_CHASSIS4": "饰件",
+      "VMT_CHASSIS5": "油箱",
+      "VMT_DOOR_L": "车门",
+      "VMT_DOOR_R": "右侧车门",
+      "VMT_GRILL": "中网",
+      "VMT_BONNET": "引擎盖",
+      "VMT_WING_L": "左翼子板",
+      "VMT_WING_R": "右翼子板",
+      "VMT_ROOF": "车顶",
+      "VMT_PLTHOLDER": "牌照框",
+      "VMT_PLTVANITY": "个性牌照",
+      "VMT_INTERIOR1": "内饰饰条",
+      "VMT_INTERIOR2": "内饰摆件",
+      "VMT_INTERIOR3": "仪表台",
+      "VMT_INTERIOR4": "仪表盘",
+      "VMT_INTERIOR5": "车门音响",
+      "VMT_SEATS": "座椅",
+      "VMT_STEERING": "方向盘",
+      "VMT_KNOB": "换挡杆",
+      "VMT_PLAQUE": "铭牌",
+      "VMT_ICE": "车载音响",
+      "VMT_TRUNK": "后备箱",
+      "VMT_HYDRO": "液压系统",
+      "VMT_ENGINEBAY1": "发动机缸体",
+      "VMT_ENGINEBAY2": "空滤",
+      "VMT_ENGINEBAY3": "引擎室配件",
+      "VMT_LIVERY_MOD": "涂装",
+      "WORKSHOP_LIVERY": "车身涂装",
+      "WORKSHOP_EXTRA": "附件",
+      "VMT_WHEELS_REAR_OR_HYDRAULICS": "后轮 / 液压"
+    }
+  },
   "transmission": {
     "reverse": "倒挡",
     "gear": "{{num}} 挡",
@@ -632,11 +725,11 @@
       "title": "欢迎使用 Vehicle Workshop",
       "subtitle": "准备好将你的载具带入 GTA VI。",
       "checking": "正在检查你的安装环境…",
-      "runnerName": "VODKA、VIctory Suspect 或 Darner",
+      "runnerName": "VODKA、Vodka Continued、VIctory Suspect、Darner、LarpMoreBetter 或 Coroq",
       "selected": "已选择",
       "detected": "已检测到",
       "folderNeeded": "需要指定文件夹",
-      "locatePrompt": "请选择包含 vodka.exe、victory-suspect.exe 或 darner.exe 的安装文件夹。",
+      "locatePrompt": "请选择包含 vodka.exe、vodka-continued.exe、victory-suspect.exe 或 darner.exe 的安装文件夹。使用 LarpMoreBetter 时，可选择启动器所在的文件夹或其 bin 子文件夹。使用 Coroq 时，请先将 VISE 添加为脚本挂钩，然后选择 Coroq 文件夹。",
       "choosingFolder": "正在选择文件夹…",
       "changeFolder": "更改文件夹",
       "locateRunner": "定位运行器",
@@ -655,13 +748,13 @@
       "stateInstalled": "已安装",
       "stateDifferent": "版本不同",
       "stateNotInstalled": "未安装",
-      "browserDesc": "在 VISE 菜单中浏览载具并使用“在车内生成”。",
+      "browserDesc": "安装载具时，Workshop 会自动安装此菜单。在暂停菜单 → Vehicle Workshop → Options 中选择 Transporter、Lightning 或 Instant。",
       "vtolDesc": "按 E 键或长按 L3 0.65 秒切换飞行模式。Workshop 会在安装支持的飞行器时自动安装此插件。",
       "updateAction": "更新",
       "installAction": "安装",
       "updatingPlugin": "正在更新插件…",
       "installingPlugin": "正在安装插件…",
-      "installVisePrompt": "请关闭游戏。Workshop 将从 GitHub 下载最新的稳定版 VISE、进行校验，并在上方文件夹中运行带 VISE 菜单的安装程序，同时安装 VTOL 切换插件。",
+      "installVisePrompt": "请关闭游戏。Workshop 将从 GitHub 下载最新的稳定版 VISE、进行校验，并在上方文件夹中运行带 VISE 菜单的安装程序，同时安装 Workshop 菜单和 VTOL 切换插件。",
       "installingVise": "正在安装 VISE…",
       "installViseButton": "下载并安装 VISE",
       "checkingShort": "正在检查…",
@@ -681,6 +774,21 @@
     "restore": "恢复导入名称",
     "invalid": "每行请输入不超过 255 个 UTF-8 字节的可打印文本。",
     "check": "检查车辆标识"
+  },
+  "paint": {
+    "title": "车漆",
+    "original": "保留原色",
+    "originalHelp": "车辆保留原有的车漆。",
+    "unlocked": "解锁全部车漆颜色",
+    "unlockedHelp": "可以在游戏中重新喷漆。",
+    "colour": "设置颜色",
+    "colourHelp": "车身始终使用所选颜色。",
+    "carsOnly": "只能更改汽车的车漆。",
+    "notFixed": "此车辆已经可以在游戏中重新喷漆，因此无需解锁。",
+    "code": "颜色代码",
+    "swatches": "常用颜色",
+    "reset": "重置修改",
+    "invalid": "请输入 # 和六位颜色代码，例如 #c00e1a。"
   },
   "plate": {
     "title": "车牌",
@@ -719,5 +827,19 @@
     "galleryRetry": "重新生成预览图",
     "galleryError": "预览图渲染失败。{{error}}",
     "galleryUpdated": "载具已更新，但预览图渲染失败。{{error}}"
+  },
+  "bulk": {
+    "select": "选择载具 · {{list}}",
+    "exit": "退出选择（Esc）",
+    "selectAll": "全选",
+    "count": "已选择 {{count}} 项",
+    "install": "安装（{{count}}）",
+    "delete": "删除（{{count}}）",
+    "limit": "可用车辆槽位不足。可用槽位：{{free}}。请减少选择的车辆。",
+    "deleteTitle": "删除所选车辆（{{count}}）？",
+    "deleteRisk": "这些车辆中是否有在游戏内注册过的？删除已注册的车辆可能损坏存档并导致无法读取。如果注册过或不确定，请选择取消。",
+    "deleteDescription": "已安装的车辆会先卸载。导入的文件、预览、转换后的包和保存的名称将被永久删除。原始压缩包不会被改动。",
+    "progress": "正在删除 {{current}}/{{total}}：{{title}}",
+    "failed": "有 {{count}} 辆车删除失败。{{details}}"
   }
 }

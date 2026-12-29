@@ -3,7 +3,7 @@ use crate::ir::{ConversionReport, Fragment};
 use crate::skeleton::shared::SharedRig;
 use crate::value::{Dict, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const LEVEL_SUFFIXES: [&str; 3] = ["_hi", "_mid", "_lo"];
 pub const LEVEL_ORDER: [&str; 3] = ["_hi", "_mid", ""];
@@ -393,11 +393,18 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub driver_seat: Option<super::driver::Seat>,
+    pub popup_door: Option<f32>,
+    pub popup_pods: Option<super::popup::Pods>,
+    pub paint: crate::paint_choice::PaintChoice,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub beams: crate::convert::signals::Beams,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub tyres: Option<crate::convert::wheels::TyreFit>,
+    /// How far inside of its wheel the front and the rear brakes have to sit, in metres.
+    pub brake_inset: [f64; 2],
     pub door_hinges: bool,
     pub recover_physics: bool,
     pub group_draw_buckets: bool,
@@ -412,11 +419,17 @@ pub struct ConvertArgs {
     pub derived_bones: String,
     pub secondary_color: Option<[u8; 3]>,
     pub keep_unmapped_lods: bool,
+    pub mods: Vec<crate::convert::mods::ModAttachment>,
+    pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
+    pub hidden_extras: std::collections::BTreeSet<String>,
+    pub shells: Vec<String>,
 }
 
 const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
 [--textures embedded] [--secondary-color RRGGBB] [--texture-binding {reference,object}] \
-[--group-draw-buckets] [--no-panel-bounds] \
+[--group-draw-buckets] [--no-panel-bounds] [--shell SHELL] \
 [--derived-bones {native,keep-hierarchy,off}] [--keep-unmapped-lods] sources [sources ...]";
 
 fn parse_rgb(text: &str) -> Result<[u8; 3], String> {
@@ -476,6 +489,7 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
             "--door-hinges" => a.door_hinges = true,
             "--no-panel-bounds" => a.no_panel_bounds = true,
             "--keep-unmapped-lods" => a.keep_unmapped_lods = true,
+            "--shell" => a.shells.push(value("--shell")?),
             "--textures" => {
                 a.textures = choice("--textures", &value("--textures")?, &["pack", "embedded"])?
             }
@@ -515,6 +529,29 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
     }
     a.out = out.ok_or("the following arguments are required: -o/--out")?;
     Ok(a)
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::parse_convert_args;
+
+    #[test]
+    fn shell_option_is_repeatable() {
+        let a = parse_convert_args(&[
+            "a.yft".into(), "--name".into(), "a_gta5".into(), "-o".into(), "out".into(),
+            "--shell".into(), "s1.yft".into(), "--shell".into(), "s2.yft".into(),
+        ]).unwrap();
+        assert_eq!(a.shells, ["s1.yft", "s2.yft"]);
+    }
+
+    #[test]
+    fn shell_option_accepts_equals_form() {
+        let a = parse_convert_args(&[
+            "a.yft".into(), "--name".into(), "a_gta5".into(), "-o".into(), "out".into(),
+            "--shell=s3.yft".into(),
+        ]).unwrap();
+        assert_eq!(a.shells, ["s3.yft"]);
+    }
 }
 
 /// CLI entry point: `rageconv convert ...`. Exit codes follow the Python CLI: 0 validation PASS, 1 FAIL or
@@ -564,12 +601,19 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub driver_seat: Option<super::driver::Seat>,
+    pub popup_door: Option<f32>,
+    pub popup_pods: Option<super::popup::Pods>,
+    pub paint: crate::paint_choice::PaintChoice,
     pub plate_mounts: super::plates::Mounts,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub beams: crate::convert::signals::Beams,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub tyres: Option<crate::convert::wheels::TyreFit>,
+    /// How far inside of its wheel the front and the rear brakes have to sit, in metres.
+    pub brake_inset: [f64; 2],
     pub group_draw_buckets: bool,
     pub no_panel_bounds: bool,
     pub door_hinges: bool,
@@ -589,11 +633,20 @@ pub struct ConvertOptions {
     pub texture_binding: Option<String>,
     pub derived_bones: String,
     pub secondary_color: Option<[u8; 3]>,
+    pub mods: Vec<crate::convert::mods::ModAttachment>,
+    pub mod_cache: Option<crate::convert::mods::ModCache>,
+    pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
+    pub hidden_extras: std::collections::BTreeSet<String>,
+    pub shells: Vec<PathBuf>,
 }
 
 impl Default for ConvertOptions {
     fn default() -> Self {
         ConvertOptions {
+            driver_seat: None,
+            paint: Default::default(),
             group_draw_buckets: false,
             recover_physics: false,
             door_hinges: false,
@@ -602,9 +655,13 @@ impl Default for ConvertOptions {
             shared_rig: None,
             cabin_light: None,
             tyres: None,
+            brake_inset: [0.; 2],
             plate: None,
             plate_mounts: Default::default(),
             high_beams: None,
+            popup_door: None,
+            popup_pods: None,
+            beams: Default::default(),
             aircraft_entries: None,
             validate: true,
             order: "canonical".into(),
@@ -618,6 +675,13 @@ impl Default for ConvertOptions {
             texture_binding: None,
             derived_bones: "native".into(),
             secondary_color: None,
+            mods: vec![],
+            mod_cache: None,
+            livery: None,
+            livery_paintable: None,
+            livery_bg: None,
+            hidden_extras: Default::default(),
+            shells: vec![],
         }
     }
 }
@@ -633,13 +697,19 @@ fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Re
 }
 
 fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
+    crate::convert::mods::apply_mods(&mut g5.fragment, yft, &o.mods, o.mod_cache.as_ref(), report)?;
+    crate::convert::mods::hide_bones(&mut g5.fragment, &o.hidden_extras);
+    let stem = std::path::Path::new(yft).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if super::fixed_glass::split_windows(stem.trim_end_matches("_hi"), &mut g5.fragment.drawable).changed {
+        report.add("info", "geometry", "Separated fixed glass from sliding door windows");
+    }
     for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
         let Some(lod) = lod else { continue };
         for (mi, model) in lod.models.iter_mut().enumerate() {
             let skipped = omit_empty_batches(&mut model.geometries);
             if skipped > 0 {
                 report.add("approximation", "geometry",
-                    format!("LOD {li} model {mi}: skipped {skipped} empty geometry batches (zero vertices and indices)"));
+                    format!("LOD {li} model {mi}: skipped {skipped} empty or point-collapsed geometry batches"));
             }
         }
     }
@@ -665,9 +735,32 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
         report.add("info", "geometry", format!(
             "LOD {} model {}: joined exporter-split body geometries ({} -> {})", j.lod, j.model, j.before, j.after));
     }
+    let sheets = crate::convert::ground::drop_ground_projections(&mut g5.fragment)?;
+    if sheets > 0 {
+        report.add("approximation", "geometry", format!("Omitted {sheets} triangles of light patterns on the ground"));
+    }
+    let raised = crate::convert::lamp_glass::raise_glass_off_panels(&mut g5.fragment);
+    if raised > 0 {
+        report.add("approximation", "geometry", format!("Raised {raised} glass triangles off the panel they lie on"));
+    }
     if o.derived_bones == "native" {
-        for (joint, n) in crate::convert::signals::place_signals(&mut g5.fragment)? {
-            report.add("info", "lights", format!("{n} signal or daytime lamp triangles moved to {joint}"));
+        if let Some(seat) = o.driver_seat {
+            seat.apply(&mut g5.fragment.drawable, report);
+        }
+        let glowing = crate::convert::glowing::lamps_from_glowing_materials(&mut g5.fragment)?;
+        if glowing > 0 {
+            report.add(
+                "approximation",
+                "lights",
+                format!("{glowing} glowing triangles next to the lamps became lamps"),
+            );
+        }
+        for (joint, n) in crate::convert::signals::place_signals(&mut g5.fragment, o.beams)? {
+            report.add("info", "lights", format!("{n} front or mirror lamp triangles light up with {joint}"));
+        }
+        let tails = crate::convert::tail_lamps::place_tail_lamps(&mut g5.fragment)?;
+        if tails > 0 {
+            report.add("approximation", "lights", format!("{tails} always glowing triangles are the tail lamps"));
         }
     }
     for (joint, n) in crate::convert::lamps::bind_lamps_to_joints(&mut g5.fragment, o.derived_bones == "native")? {
@@ -676,6 +769,12 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
     let parted = crate::convert::lamp_glass::part_lamps_from_glass(&mut g5.fragment);
     if parted > 0 {
         report.add("approximation", "lights", format!("Moved {parted} lamp triangles off the glass they lie on"));
+    }
+    if let Some(pods) = &o.popup_pods {
+        super::mods::split_pods(&mut g5.fragment, pods, o.high_beams.as_ref())?;
+    }
+    if let Some(degrees) = o.popup_door {
+        crate::gta6::popup_door::convert(&mut g5.fragment, degrees)?;
     }
     Ok(g5)
 }
@@ -698,7 +797,9 @@ fn rig_options(yft: &str, o: &ConvertOptions) -> crate::gta6::from_v::PrepareOpt
         window_movers: o.window_movers.clone(),
         cabin_light: o.cabin_light,
         tyres: o.tyres,
+        brake_inset: o.brake_inset,
         high_beams: o.high_beams,
+        beams: o.beams,
         aircraft_entries: o.aircraft_entries,
         derived_bones: o.derived_bones.clone(),
         tank: crate::convert::tank::tank_source(Path::new(yft)),
@@ -740,6 +841,7 @@ pub fn supports_plate(sources: &[String]) -> Result<bool, String> {
 }
 
 /// The joints of all detail files together. The finest file comes first and decides where they are.
+/// Picked parts have to be on the body here, because they can add joints.
 fn share_rig(sources: &[&str], o: &ConvertOptions, plan: &[LevelSpec]) -> Result<(SharedRig, super::plates::Mounts), String> {
     let mut faces = vec![];
     let mut shared: Option<SharedRig> = None;
@@ -772,7 +874,7 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
     convert_level(yft, ytds, o, &mut BodyLevels::default())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BodyLevels {
     rig: Option<crate::skeleton::translate::TranslatedSkeleton>,
     near: Option<(String, usize)>,
@@ -940,6 +1042,8 @@ fn convert_level(
     let t = Instant::now();
     let mut g5 = load_body(yft, o, &mut report)?;
     t_.push(("read_gta5".into(), t.elapsed().as_secs_f64()));
+    let extra_shader_records = crate::convert::shell::attach_shells(
+        &mut g5.fragment, &o.shells, Path::new(yft), &mut report);
     let t = Instant::now();
     let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
     // Match gallery precedence. A YTD overrides a same-named drawable texture.
@@ -967,6 +1071,20 @@ fn convert_level(
             tex.mips = vec![vec![0; 8]];
         }
     }
+    let full_stem = stem_of(yft);
+    let model = full_stem.strip_suffix(level_suffix(yft).as_str()).unwrap_or(&full_stem).to_string();
+    let name = o.name.as_deref().unwrap_or(&model);
+    let source = Path::new(yft);
+    let folder = source.parent().unwrap_or(Path::new(""));
+    if let Some(colour) = crate::preview_style::trim_light_colour(folder, &model) {
+        crate::convert::glowing::tint_door_lights(&mut g5.fragment.drawable, colour);
+    }
+    let shaders = &mut g5.fragment.drawable.shaders;
+    crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
+    crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
+    for (lamp, colour) in crate::convert::lens_colour::colour_lamps(&mut g5.fragment.drawable, &mut texs, name) {
+        report.add("approximation", "lights", format!("{lamp}: colour {colour:?} of what lies behind the lens"));
+    }
     // prepare_textures returns one texture per name, so keys cannot collide here.
     let mut keys: Vec<(String, u64)> = texs
         .iter()
@@ -974,10 +1092,6 @@ fn convert_level(
         .collect();
     t_.push(("textures".into(), t.elapsed().as_secs_f64()));
     let t = Instant::now();
-    let source = Path::new(yft);
-    let folder = source.parent().unwrap_or(Path::new(""));
-    let full_stem = stem_of(yft);
-    let model = full_stem.strip_suffix(level_suffix(yft).as_str()).unwrap_or(&full_stem).to_string();
     let bone_names: Vec<String> = {
         let mut v: Vec<String> = g5
             .fragment
@@ -1003,9 +1117,21 @@ fn convert_level(
     } else {
         Default::default()
     };
-    let source_count = texs.len();
-    let [primary, secondary_paint] = local.factory_pair.map(|pair| pair.map(Some))
+    let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
+    let [authored, mut secondary_paint] = local.factory_pair.map(|pair| pair.map(Some))
         .unwrap_or_else(|| crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft));
+    let picked = o.paint.colour().filter(|_| !aircraft && !boat && !bike);
+    if picked.is_some() && secondary_paint.is_some() && secondary_paint == authored {
+        secondary_paint = picked; // A car in one colour stays in one colour.
+    }
+    // Leave the panels on the native paint so they can be resprayed, unless artwork has to be blended into the colour.
+    let repaintable = o.paint == crate::paint_choice::PaintChoice::Unlocked && !aircraft && authored.is_some()
+        && crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets).is_empty()
+        && local.liveries.is_empty();
+    let primary = picked.or(authored).filter(|_| !repaintable);
+    if repaintable {
+        report.add("info", "materials", "Single factory colour left on repaintable native paint");
+    }
     let mut bake = |[r, g, b]: [u8; 3]| {
         let name = format!("rvc_paint_{r:02x}{g:02x}{b:02x}");
         let hash = crate::hashes::joaat(&name) as i64;
@@ -1031,14 +1157,14 @@ fn convert_level(
     let paint4_swatch = if primary.is_none() && !aircraft && !boat
         && g5.fragment.drawable.shaders.iter().any(|s| s.name.as_deref() == Some("vehicle_paint4"))
     {
-        crate::preview_style::first_primary(folder, &model).and_then(&mut bake)
+        picked.or_else(|| crate::preview_style::first_primary(folder, &model)).and_then(&mut bake)
     } else {
         paint_swatch.clone()
     };
     let secondary_swatch = if o.secondary_color.is_some() {
         None // Respect an explicit --secondary-color.
-    } else if secondary_paint == primary {
-        paint_swatch.clone()
+    } else if secondary_paint.is_some() && secondary_paint == picked.or(authored) && paint4_swatch.is_some() {
+        paint4_swatch.clone()
     } else {
         secondary_paint.and_then(bake)
     };
@@ -1057,10 +1183,9 @@ fn convert_level(
         Value::Dict(d)
     });
     let lowercase_keys: std::collections::HashSet<String> = keys.iter().map(|(k, _)| k.to_lowercase()).collect();
-    for tx in &texs[source_count..] {
-        assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
+    for tx in &texs {
+        assets.entry(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase()).or_insert_with(|| tx.clone());
     }
-    let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
     let bike_paint = if bike { crate::preview_style::first_primary(folder, &model) } else { None };
     let mut paint_layers = std::collections::HashMap::new();
     if primary.or(bike_paint).is_some() && o.name.is_some() {
@@ -1116,7 +1241,9 @@ fn convert_level(
         secondary_color: secondary,
         texture_assets: Some(assets),
         primary_color: primary,
-        pearl: crate::preview_style::car_pearl(folder, &model),
+        picked_paint: picked.is_some(),
+        // The factory pearl belongs to the factory colour.
+        pearl: crate::preview_style::car_pearl(folder, &model).filter(|_| picked.is_none()),
         dashboard: crate::preview_style::dashboard_paint(folder, &model),
         secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
         bike_paint,
@@ -1127,6 +1254,13 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        livery: o.livery.clone(),
+        livery_paintable: o.livery_paintable,
+        livery_bg: o.livery_bg.or_else(|| {
+            g5.fragment.drawable.extras.get("kit_livery")?;
+            crate::preview_style::first_primary(folder, &model)
+        }),
+        extra_shader_records,
         ..rig_options(yft, o)
     };
     let mut frag = crate::gta6::from_v::prepare_level(&g5, &mut report, &popts, &mut levels.rig)?;
@@ -1154,6 +1288,16 @@ fn convert_level(
                 report.add("info", "levels", "No compatible higher-detail body for the near middle slot");
             }
         }
+    }
+    // Before the step below, which leaves the pictures of windows alone. Lamps with the same picture need it.
+    for tx in crate::textures::glass_picture::convert_glass_pictures(
+        &mut frag.drawable.shaders, &texs, o.name.as_deref().unwrap_or(&model), &mut report)? {
+        let name = tx.name.clone().ok_or("Unnamed glass picture")?;
+        keys.push((name.clone(), tx.key64.ok_or("Missing glass picture key")?));
+        if let Some(assets) = &mut popts.texture_assets {
+            assets.insert(name, tx.clone());
+        }
+        texs.push(tx);
     }
     // Colour-slot textures must be sRGB like the native VI diffuse/emissive maps.
     let relabelled = crate::textures::embedded::resolve_material_colours(
@@ -1184,7 +1328,7 @@ fn convert_level(
         external = rename_texture_refs(&mut frag, &keys, &mut report);
     }
     // The stock cars add up two detail levels, except in their finest file.
-    let glowing = crate::convert::lamps::glow_areas(&frag.drawable, if suffix == "_hi" { 1 } else { 2 });
+    let glowing = crate::convert::lamps::glow_areas(&frag.drawable, if suffix == "_hi" { 1 } else { 2 }, &texs);
     let mut glowing_lamps = vec![];
     if let Some(skeleton) = &mut frag.drawable.skeleton {
         glowing_lamps.extend(glowing.iter().map(|g| Value::Str(skeleton.bones[g.0].name.to_ascii_lowercase())));
@@ -1391,6 +1535,7 @@ pub fn convert_levels(
         (Some(rig), mounts)
     } else { (None, Default::default()) };
     let mut levels = BodyLevels::default();
+    let mod_cache = (!base.mods.is_empty()).then(|| std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())));
     let (high, mid) = (&plan[0], &plan[1]);
     // Opt-in test: allow a detailed near mesh even when the authored middle
     // slots differ. Keep the usual rig, texture and triangle-count checks.
@@ -1400,17 +1545,18 @@ pub fn convert_levels(
     {
         levels.near = Some((high.source.clone(), high.lods[0]));
     }
-    for mut sp in plan {
+    let run_one = |mut sp: LevelSpec, levels: &mut BodyLevels| -> Result<(String, ConversionResult, LevelSpec), String> {
         let o = ConvertOptions {
             shared_rig: shared_rig.clone(),
             plate_mounts: plate_mounts.clone(),
+            mod_cache: mod_cache.clone(),
             level: Some(sp.level.clone()),
             lods: Some(sp.lods.clone()),
             lod_distances: Some(sp.distances.clone()),
             approximation: sp.approximation.clone(),
             ..base.clone()
         };
-        let mut res = convert_level(&sp.source, ytds, &o, &mut levels)?;
+        let mut res = convert_level(&sp.source, ytds, &o, levels)?;
         if sp.level == "_mid" {
             if let Some((path, slot)) = &levels.near {
                 sp.lods[0] = *slot;
@@ -1427,7 +1573,34 @@ pub fn convert_levels(
             res.report.add("info", "levels", n.clone());
         }
         res.stats.set("level_plan", sp.as_dict());
-        out.push((sp.level.clone(), res, sp));
+        Ok((sp.level.clone(), res, sp))
+    };
+
+    let mut plan_iter = plan.into_iter();
+    if levels.near.is_some() || shared_rig.is_none() {
+        if let Some(first) = plan_iter.next() {
+            out.push(run_one(first, &mut levels)?);
+        }
+    }
+    let remaining: Vec<_> = plan_iter.collect();
+    if !remaining.is_empty() {
+        let results: Vec<Result<(String, ConversionResult, LevelSpec), String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = remaining
+                .into_iter()
+                .map(|sp| {
+                    let mut local_levels = levels.clone();
+                    let run = &run_one;
+                    scope.spawn(move || run(sp, &mut local_levels))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("Level conversion thread panicked".into())))
+                .collect()
+        });
+        for item in results {
+            out.push(item?);
+        }
     }
     Ok(out)
 }
@@ -1535,7 +1708,35 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
 // Some exporters leave unused material slots as empty batches. Keep malformed
 // meshes and wholly empty models visible to the encoder's normal error checks.
 fn empty_batch(g: &crate::ir::Geometry) -> bool {
-    g.vertices.positions.shape.first() == Some(&0) && g.indices.shape == [0, 3]
+    use crate::value::DType;
+    let v = &g.vertices;
+    let p = &v.positions;
+    if p.shape.first() == Some(&0) && g.indices.shape == [0, 3] {
+        return true;
+    }
+    // Some exporters write placeholder faces at a single point. They cannot
+    // acquire area even in motion if all vertices have identical skinning.
+    // Compare exact rows so a tiny real surface is never mistaken for one.
+    let count = p.len();
+    let identical_rows = |a: &crate::value::NdArray| {
+        let [rows, cols] = a.shape.as_slice() else { return false };
+        let width = cols * a.dtype.size();
+        *rows == count && width != 0 && a.data.len() == count * width
+            && a.data.chunks_exact(width).all(|row| row == &a.data[..width])
+    };
+    count >= 3 && p.shape == [count, 3] && identical_rows(p)
+        && (0..3).all(|k| p.get_f64(k).is_finite())
+        && matches!(g.indices.shape.as_slice(), [n, 3] if *n > 0)
+        && matches!(g.indices.dtype, DType::U16 | DType::U32)
+        && g.indices.data.len() == g.indices.size() * g.indices.dtype.size()
+        && (0..g.indices.size()).all(|i| g.indices.get_int(i) < count as i128)
+        && match (&v.blend_indices, &v.blend_weights) {
+            (None, None) => true,
+            (Some(bones), Some(weights)) => {
+                bones.shape == weights.shape && identical_rows(bones) && identical_rows(weights)
+            }
+            _ => false,
+        }
 }
 
 fn omit_empty_batches(geos: &mut Vec<crate::ir::Geometry>) -> usize {
@@ -1544,6 +1745,33 @@ fn omit_empty_batches(geos: &mut Vec<crate::ir::Geometry>) -> usize {
         geos.retain(|g| !empty_batch(g));
     }
     before - geos.len()
+}
+
+#[test]
+fn skip_only_point_batches_that_cannot_open_under_skinning() {
+    use crate::value::NdArray;
+    let mut point = crate::ir::Geometry::default();
+    point.vertices.positions = NdArray::from_f32(vec![4, 3], &[0.4, 0.2, -0.1].repeat(4));
+    point.vertices.blend_indices = Some(NdArray::from_u8(vec![4, 4], &[0, 0, 48, 0].repeat(4)));
+    point.vertices.blend_weights = Some(NdArray::from_u8(vec![4, 4], &[0, 0, 255, 0].repeat(4)));
+    point.indices = NdArray::from_u32(vec![8, 3], &[2, 1, 0, 3, 1, 2].repeat(4));
+    assert!(empty_batch(&point));
+    assert_eq!(omit_empty_batches(&mut vec![point.clone()]), 0);
+
+    let mut tiny = point.clone();
+    let mut positions = tiny.vertices.positions.to_f32();
+    positions[0] += f32::EPSILON;
+    positions[4] += f32::EPSILON;
+    tiny.vertices.positions = NdArray::from_f32(vec![4, 3], &positions);
+    let mut moving = point.clone();
+    moving.vertices.blend_indices.as_mut().unwrap().data[2] = 49;
+    let mut malformed = point.clone();
+    malformed.indices.data[0] = 4;
+    let mut batch = vec![tiny.clone(), point, moving, malformed];
+    assert_eq!(omit_empty_batches(&mut batch), 1);
+    assert_eq!(batch[0].vertices.positions, tiny.vertices.positions);
+    assert_eq!(batch[1].vertices.blend_indices.as_ref().unwrap().data[2], 49);
+    assert_eq!(batch[2].indices.get_int(0), 4);
 }
 
 #[test]
@@ -1582,6 +1810,9 @@ pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
 
 pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
     let base = ConvertOptions {
+        driver_seat: a.driver_seat,
+        popup_door: a.popup_door,
+        popup_pods: a.popup_pods.clone(),
         group_draw_buckets: a.group_draw_buckets,
         recover_physics: a.recover_physics,
         door_hinges: a.door_hinges,
@@ -1589,14 +1820,23 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         window_movers,
         cabin_light: a.cabin_light,
         tyres: a.tyres,
+        brake_inset: a.brake_inset,
         plate: a.plate.clone(),
+        paint: a.paint,
         high_beams: a.high_beams,
+        beams: a.beams,
         aircraft_entries: a.aircraft_entries,
         name: a.name.clone(),
         textures: a.textures.clone(),
         texture_binding: a.texture_binding.clone(),
         derived_bones: a.derived_bones.clone(),
         secondary_color: a.secondary_color,
+        mods: a.mods.clone(),
+        livery: a.livery.clone(),
+        livery_paintable: a.livery_paintable,
+        livery_bg: a.livery_bg,
+        hidden_extras: a.hidden_extras.clone(),
+        shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
     };
     if a.levels || a.sources.len() > 1 {

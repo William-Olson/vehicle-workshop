@@ -24,10 +24,12 @@
 
 ## Getting started
 
-You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **VIctory Suspect** or **Darner**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **Vodka Continued**, **VIctory Suspect**, **Darner**, **LarpMoreBetter** or **Coroq**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
-2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `victory-suspect.exe` or `darner.exe`. Darner is not auto-detected, so select it manually. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
+2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `vodka-continued.exe`, `victory-suspect.exe` or `darner.exe`. For VIctory Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`. Select Darner, LarpMoreBetter and Coroq manually.
+   - **LarpMoreBetter** accepts the folder containing `larp-launcher.exe` or its `bin` subfolder. Workshop uses `bin\mods\stream\vehicles` and `bin\plugins` for both `larp.exe` and `larp-znver5.exe`.
+   - **Coroq** loads VISE as a script hook, so Workshop does not install VISE for it. Add `vise_kelvaroq_hook.dll` from the VISE Kelvaroq bundle on Coroq's Mods page first. Then select the Coroq folder or the folder containing the hook. Workshop uses `mods\stream\vehicles` and `plugins` beside the hook.
 3. If VISE is missing, close the game, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
@@ -47,9 +49,23 @@ Workshop checks prepared files when you install a vehicle. If the saved conversi
 
 ## Import and install a vehicle
 
-> **Temporary limit of 23 installed vehicles.** A bug causes GTA VI to crash on launch with more than 23 Workshop vehicles. We're working on a fix. Workshop blocks further installs at 23. You can still import, preview and rebuild vehicles. If you already have more than 23 installed, reduce the count to 23 before launching. Only uninstall vehicles you haven't registered in-game.
+**The Workshop menu automatically raises GTA VI 1.0.2.1's vehicle model pool from 350 to 512 slots at startup.** Workshop reserves 327 slots for the game, leaving room for **185 installed Workshop vehicles**. Check **Settings → Vehicle limit** for the selected installation.
+
+- Close the game and install a vehicle or collection in your selected VISE runner with the VISE menu. Workshop updates the plugin during installation, even if you already have 23 vehicles. You can also update the menu from Setup. Start the game with the plugin enabled. No gameconfig export is needed.
+- The plugin preserves larger pools and leaves existing files untouched. Other mods can consume slots and large fleets may hit other game limits. See [startup verification](plugins/vehicle_browser/README.md#vehicle-model-pool) if you use a different VISE setup.
+- Without the updated plugin, Workshop uses the destination's `mods/platform/data/gameconfig.zmt` or the stock allowance of 23. A 400-slot override allows 73 vehicles. If the file is unreadable, Workshop warns and falls back to 23. With no override or plugin available, **Settings → Vehicle limit → Choose gameconfig** can install a verified 512-slot override from your original 1.0.2.1 binary export.
+
+Keep **vise-vfs** and the Workshop menu enabled. If your fleet exceeds the detected capacity, restore the plugin or a compatible override before launching GTA VI. Only uninstall vehicles you haven't registered in-game. Collections use the destination's capacity. Imports and previews don't count toward the limit.
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
+
+For the [DeLorean time machine](tools/delorean/README.md), drop the original Back to the Future V 2.3.2 OIV or a ZIP containing it into Workshop and install `dmc12_gta5`. Enable the VISE Luau plugin before driving.
+
+If the archive contains a separate ZIP for each vehicle, drop the outer archive directly. Workshop reads one level of nested ZIPs and keeps each vehicle package's files separate. For deeper nesting, extract the individual vehicle ZIPs and open them one at a time.
+
+**Retractable roofs** work automatically when the mod includes a compatible GTA V roof animation. For loose imports, select the matching `.ycd` and `vehicles.meta` alongside the vehicle files. With the engine running, use **Convertible Top** in Vehicle Controls. A roof provided only as a tuning part has no animation to convert.
+
+Older imports may lack the animation file. Copy the original matching `.ycd` into `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>` and rebuild the vehicle. If the animation is incompatible, Workshop skips it and records the reason in `rvr-roof.txt` in the converted package.
 
 ![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
 
@@ -61,7 +77,7 @@ Open **All Vehicles** and select a vehicle to see its gallery. Close the game, t
 
 ### Wheels
 
-Workshop converts the car's own rims and puts a stock GTA VI tire around them that is as wide as the car's own. Front and rear wheels each keep their own size and rim design. Rims keep the light and dark parts of their textures, but not their hue, so a bronze rim comes out gray. Rims that take the vehicle's wheel color still do. A car keeps the donor's wheels if its rims can't be separated from its tires.
+Workshop converts the car's own rims together with their tires, so the two keep the fit they had. Front and rear wheels each keep their own size and design. Rims keep the light and dark parts of their textures, but not their hue, so a bronze rim comes out gray. Rims that take the vehicle's wheel color still do. Brakes that would stick out through the car's own rims move inward, behind the spokes. A car keeps the donor's wheels if its rims can't be separated from its tires.
 
 If a car's own wheels look wrong, you can keep the donor's wheels for that car. Save a text file named `workshop-wheels.json` in its import folder, `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>`, with this line:
 
@@ -70,6 +86,21 @@ If a car's own wheels look wrong, you can keep the donor's wheels for that car. 
 ```
 
 Then rebuild the car. Remove the file and rebuild to go back to its own wheels. Deleting the import also deletes this choice.
+
+### Pop-up headlights
+
+Rebuild from the original import if you installed the car before pop-up support. Keep **vise-luau** enabled. While you drive, low or high beams raise the headlights and switching both off retracts them. Workshop manages one controller for the supported cars.
+
+Workshop detects pop-up headlights from the source rig and geometry. A shared lamp hinge can use a free rear-left door controller on a two-door car, leaving the convertible top independent. Workshop checks all source levels for an unused door and compatible physics before assigning it. On cars that use this method, a menu that opens all doors can also lift the lamps.
+
+For paired hinges, occupied rear-door slots, or incompatible physics, Workshop uses a spare convertible controller when available. An existing convertible animation always takes priority.
+
+- For a shared `light_cover` pivot, Workshop reads the matching handling entry's `fPopUpLightRotation` or a single-axis joint limit. Both headlamps must be attached to the hinge.
+- Some authors repurpose a rear door or `scoop` joint. Workshop checks for a centered hinge at the nose, both headlights attached to it, and a positive pitch limit in the YFT.
+- Some kits replace the closed lamp assemblies with an open version. Workshop compares both sides of the two meshes, checks the lenses and reflectors, and fits each hinge separately. Leave the stock covers selected to animate them. Selecting the raised part explicitly keeps that part in place.
+- The Ruiner has a dedicated conversion for models with raised auxiliary lights under matching painted covers and separate headlights in the bumper. Workshop estimates the closing motion from the edges of the hood and bumper. The bumper lights stay in place.
+
+If the source doesn't establish a supported motion, Workshop leaves the lights static. Rebuild the car after updating Workshop to apply detection.
 
 ## Tune a car
 
@@ -124,17 +155,25 @@ Workshop saves the tune alongside the import and leaves the original XML intact.
 
 ## Spawn a vehicle in VISE
 
+Workshop removes the donor's loose cabin, seat and door props when registering an imported car. Keep **vise-luau** and VISE spawn events enabled for trunk cleanup. For the first three seconds after a spawn, Workshop looks for a new car at the spawn point and checks for known groups of junk attached to it. It calls the game's clear cargo action once on a match. It skips ambiguous spawns and unrecognized cargo. Reopening a door or getting back in won't trigger cleanup.
+
 ### Spawn by name
 
 You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.
 
-### Spawn with the optional Workshop menu
+### Spawn with the Workshop menu
 
 **One-time setup** requires VISE with the VISE menu. **Settings → Runner and VISE** checks for updates when you open Settings. Close GTA VI and choose **Upgrade** to install a newer stable release. Workshop verifies the Windows runner bundle against GitHub’s SHA-256 digest and keeps your menu selection. If Workshop can’t identify your installation, use the [official VISE installer](https://github.com/letilav0/VISE/releases/latest).
 
-1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
-2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
-3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
+1. Close the game. Workshop installs the menu with a new VISE setup. When you install or rebuild a vehicle or install a collection in the selected runner, Workshop updates the menu and any installed VTOL switch. It overwrites differing copies, including custom builds, with the bundled plugins without saving backups. To update the menu without installing a vehicle, choose **Settings → Open setup → Install Workshop menu** or **Update Workshop menu**.
+2. In free roam, open **Pause → Vehicle Workshop**. Use **L1/R1**, **LB/RB** or **Q/E** for Vehicles, Options and Help. Choose a category with Up/Down, press Right to enter the grid and highlight a vehicle. Press **Enter**, **Xbox A** or **PlayStation ×** to resume and spawn it. Older VISE builds may prompt you to resume manually. See [pause controls](plugins/vehicle_browser/README.md#pause-menu) for camera angles and seat selection.
+
+3. Under **Options → Spawn Effect**, choose **Transporter** (default), **Lightning** or **Instant**. Workshop generates both effects from the installed game and vehicles. Existing vehicles get their own sparkle silhouettes without a new import. Keep the entire extracted ZIP together.
+
+The original trainer menu remains available in VISE.
+
+1. Open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
+2. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle. Cars and bikes try dry ground eight metres ahead first, then nearby spots.
 
 Turn on **Spawn inside** before spawning to start in the driver's or pilot's seat. It defaults to off each session. Leave plenty of space for large aircraft. If Workshop can't confirm entry, check the **Spawn** line before trying again.
 
@@ -148,7 +187,7 @@ See the [menu guide](plugins/vehicle_browser/README.md) for manual installation,
 
 Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
 
-Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. To install it separately or update an existing copy, close the game, then choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
+Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. Once installed, the switch updates automatically when you install or rebuild any vehicle. You can also close the game and choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
 
 In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 
@@ -160,7 +199,7 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - What went wrong
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
-- Your runner and version (VODKA, VIctory Suspect or Darner)
+- Your runner and version (VODKA, Vodka Continued, VIctory Suspect, Darner, LarpMoreBetter or Coroq)
 
 ## Submit a pull request
 

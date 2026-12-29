@@ -738,6 +738,7 @@ fn boot_limit(joints: &mut Dict, tag: i64) {
 }
 
 pub(super) mod chassis;
+pub mod popup_door;
 mod quarters;
 
 pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<Fragment> {

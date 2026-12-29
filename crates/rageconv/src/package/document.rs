@@ -133,19 +133,32 @@ impl Doc {
                 && b.get(name.len()) == Some(&0)
         })
     }
+    fn model_mut(&mut self, name: &str) -> Result<&mut [u8]> {
+        let (i, row) = self.model(name).ok_or("Missing registered model")?;
+        let key = q(row, 8);
+        self.blocks[i]
+            .1
+            .chunks_exact_mut(1152)
+            .find(|r| q(r, 8) == key)
+            .ok_or_else(|| "Missing model record".into())
+    }
+    // The clip carries the source's animated joints. Copying a stock hardtop's
+    // affected-window array to multiple imports crashes 1.0.2.1 at startup,
+    // even with separate backing storage. Clear the full array descriptor.
+    pub fn set_convertible(&mut self, name: &str, dictionary: &str) -> Result<()> {
+        let row = self.model_mut(name)?;
+        put(row, 196, j(dictionary));
+        put(row, 200, j("roof"));
+        row[208..224].fill(0);
+        Ok(())
+    }
     // Zero-based bits in the 1.0.2.1 model Flags field. Edit only the
     // registered car, never its donor or the shared prop set definitions.
     pub fn set_car_flags(&mut self, name: &str, fixed_roof: bool) -> Result<()> {
         const FLAGS: usize = 532;
         const HAS_NO_ROOF: usize = 58;
         const HAS_INTERIOR_EXTRAS: usize = 92;
-        let (i, row) = self.model(name).ok_or("Missing registered model")?;
-        let key = q(row, 8);
-        let row = self.blocks[i]
-            .1
-            .chunks_exact_mut(1152)
-            .find(|r| q(r, 8) == key)
-            .ok_or("Missing model record")?;
+        let row = self.model_mut(name)?;
         row[FLAGS + HAS_INTERIOR_EXTRAS / 8] &= !(1 << (HAS_INTERIOR_EXTRAS % 8));
         if fixed_roof {
             row[FLAGS + HAS_NO_ROOF / 8] &= !(1 << (HAS_NO_ROOF % 8));
@@ -331,6 +344,75 @@ impl Doc {
         }
         self.used = end;
     }
+}
+
+#[test]
+fn multiple_animated_cars_clear_inherited_window_lists() -> Result<()> {
+    let mut models = vec![0; 1152 * 3];
+    let mut names = Vec::new();
+    for (row, name) in models
+        .chunks_exact_mut(1152)
+        .zip(["donor", "ornament", "sunroof"])
+    {
+        set(row, 8, 1 | (names.len() as u64) << 20);
+        names.extend_from_slice(name.as_bytes());
+        names.push(0);
+        set(row, 208, 3);
+        put(row, 216, 0x0004_0004);
+    }
+    let donor = models[..1152].to_vec();
+    let mut doc = Doc {
+        data: vec![],
+        root_idx: 0,
+        used: 0,
+        schemas: vec![],
+        known: HashSet::new(),
+        blocks: vec![
+            (0, vec![]),
+            (0, names),
+            (MODEL, models),
+            (257, pack([2, 3, 4, 5])),
+        ],
+    };
+    for name in ["ornament", "sunroof"] {
+        doc.set_convertible(name, &format!("va_{name}"))?;
+    }
+    for name in ["ornament", "sunroof"] {
+        let row = doc.model(name).unwrap().1;
+        assert_eq!(u(row, 196), j(&format!("va_{name}")));
+        assert_eq!(u(row, 200), j("roof"));
+        assert_eq!(&row[208..224], &[0; 16]);
+    }
+    assert_eq!(doc.model("donor").unwrap().1, donor);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+fn convertible_registration_keeps_stock_cars_unchanged() -> Result<()> {
+    let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let banshee = doc.model("banshee").unwrap().1.to_vec();
+    let hardtop = doc.model("carbonizzare").unwrap().1.to_vec();
+    doc.insert("banshee", "roof_fixture", false)?;
+    doc.set_car_flags("roof_fixture", true)?;
+    doc.set_convertible("roof_fixture", "va_roof_fixture")?;
+    doc.insert("carbonizzare", "second_fixture", false)?;
+    doc.set_convertible("second_fixture", "va_second_fixture")?;
+    doc.flush();
+    let result = Doc::new(doc.data, 68, 0)?;
+    let row = result.model("roof_fixture").unwrap().1;
+    assert_eq!(u(row, 196), j("va_roof_fixture"));
+    assert_eq!(u(row, 200), j("roof"));
+    assert_eq!(&row[208..224], &[0; 16]);
+    assert_eq!(row[539] & 4, 0);
+    let second = result.model("second_fixture").unwrap().1;
+    assert_eq!(u(second, 196), j("va_second_fixture"));
+    assert_eq!(u(second, 200), j("roof"));
+    assert_eq!(&second[208..224], &[0; 16]);
+    assert_eq!(result.model("banshee").unwrap().1, banshee);
+    assert_eq!(result.model("carbonizzare").unwrap().1, hardtop);
+    Ok(())
 }
 
 #[test]

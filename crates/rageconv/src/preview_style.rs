@@ -581,6 +581,48 @@ fn blank_paint4_selects_a_matching_pair_and_respects_palette_slots() {
     assert_eq!(dashboard_paint(folder, "car"), None);
 }
 
+/// Resolve a fixed sixth paint without guessing between factory variants.
+/// A local change to just the body paint leaves the factory trim intact.
+pub(crate) fn trim_light_colour(folder: &Path, model: &str) -> Option<[u8; 3]> {
+    let variation = local_paint(folder, model)
+        .filter(|v| v.findtext("colors/Item/indices", "").replace(',', " ").split_whitespace().count() >= 6)
+        .or_else(|| model_entry(folder, "carvariations.meta", model))?;
+    let mut colour = None;
+    for row in variation.findall("colors/Item") {
+        let indices = row.findtext("indices", "").replace(',', " ");
+        let id = indices.split_whitespace().nth(5)?.parse::<usize>().ok()?;
+        let (r, g, b) = hex_rgb(COLORS.get(id)?);
+        if colour.replace([r, g, b]).is_some_and(|old| old != [r, g, b]) {
+            return None;
+        }
+    }
+    colour
+}
+
+#[test]
+fn trim_lamps_require_an_unambiguous_sixth_paint() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let write = |file: &str, rows: &[&str]| {
+        let items: String = rows.iter().map(|row| format!("<Item><indices>{row}</indices></Item>")).collect();
+        std::fs::write(folder.join(file),
+            format!("<root><Item><modelName>car</modelName><colors>{items}</colors></Item></root>")).unwrap();
+    };
+    let get = || trim_light_colour(folder, "car");
+    let factory = "carvariations.meta";
+    let red = "70 37 0 88 10 35";
+    let pink = "70,37,0,88,35,135";
+    for invalid in ["0 0", "0 0 0 0 0 -1", "0 0 0 0 0 999", pink] {
+        write(factory, &[red, invalid]);
+        assert_eq!(get(), None);
+    }
+    write(factory, &[red, "2 3 4 5 6 35"]);
+    write("workshop-paint.meta", &["1 2"]);
+    assert_eq!(get(), Some([0xb6, 0x0f, 0x25]));
+    write("workshop-paint.meta", &[pink]);
+    assert_eq!(get(), Some([0xf2, 0x1f, 0x99]));
+}
+
 fn fixed_colours(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 3]> {
     let variation = paint_variation(folder, model)?;
     let items = variation.findall("colors/Item");
@@ -629,6 +671,23 @@ pub fn pearl_finish(shader: &crate::ir::Shader, colour: Option<[u8; 3]>) -> Opti
     let reflectivity = positive("reflectivePower")?.min(1.) as f32;
     let falloff = positive("specularFalloffMult")? as f32;
     Some(PearlFinish { colour, reflectivity, roughness: (2. / (falloff + 2.)).sqrt() })
+}
+
+/// Some plastic trim selects the primary colour on vehicle_mesh with a
+/// shared spec map in the diffuse slot. A supplied texture takes precedence.
+pub fn plain_primary_trim(s: &crate::ir::Shader, supplied: impl FnOnce(&str) -> bool) -> bool {
+    const PLACEHOLDER: &str = "vehicle_generic_smallspecmap";
+    s.name.as_deref() == Some("vehicle_mesh")
+        && s.params.iter().any(|p| {
+            p.name.as_deref() == Some("matDiffuseColor")
+                && p.value.as_nd().is_some_and(|v| v.as_f64_vec().starts_with(&[2., 1., 1.]))
+        })
+        && s.params.iter().any(|p| {
+            p.name.as_deref() == Some("DiffuseSampler")
+                && p.value.get("name").and_then(|v| v.as_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(PLACEHOLDER))
+        })
+        && !supplied(PLACEHOLDER)
 }
 
 /// A secondary-colour mesh modulates the diffuse texture, including

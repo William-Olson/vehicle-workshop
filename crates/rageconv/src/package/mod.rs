@@ -1,3 +1,6 @@
+#[path = "../../../../shared/time_machine.rs"]
+mod time_machine;
+mod arrivals;
 mod document;
 mod donors;
 mod handling;
@@ -6,12 +9,18 @@ mod identity;
 mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
+#[path = "../../../../shared/vehicle_scripts.rs"]
+mod vehicle_scripts;
+use vehicle_scripts::popups;
 mod install;
+pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
+mod roof;
 mod vehicle;
 mod wheels;
+mod windows;
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
     n.children()
         .find(|c| c.has_tag_name(tag))
@@ -26,6 +35,7 @@ mod family;
 mod family_graph;
 use document::*;
 use rageconv::hashes::{joaat as j, name_hash as h};
+use rageconv::paint_choice::{self, PaintChoice};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -84,18 +94,44 @@ fn register(
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [action, root, archive] = args {
+        if action == "gameconfig" {
+            install::vehicle_limit::install(Path::new(root), Path::new(archive))?;
+            return Ok(());
+        }
+        if action == "arrivals" {
+            return arrivals::sync(Path::new(root), Path::new(archive));
+        }
+    }
     if let [action, path, rest @ ..] = args {
         if action == "audio" && rest.len() <= 1 {
             return native_audio::preview(Path::new(path), rest.first().map(String::as_str));
         }
     }
     if let [action, path] = args {
+        if action == "mods" {
+            let src = Path::new(path);
+            install::plain(src)?;
+            println!("{}", mods::catalog_json(src)?);
+            return Ok(());
+        }
         if action == "identifier" {
             let src = Path::new(path);
             install::plain(src)?;
             let original = identifier::Identifier::original(src);
             let saved = identifier::Identifier::load(&src.join(identifier::FILE))?;
             println!("{}", json!({"original":original,"saved":saved.as_ref().unwrap_or(&original)}));
+            return Ok(());
+        }
+        if action == "paint" {
+            use rageconv::preview_style as style;
+            let src = Path::new(path);
+            install::plain(src)?;
+            let base = src.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
+            let factory = style::first_primary(src, base).map(|c| PaintChoice::Colour(c).text());
+            let fixed = style::fixed_car_paints(src, base)[0].is_some();
+            let car = !style::motorcycle(src, base, &[]) && !style::aircraft(src, base, &[]) && !style::watercraft(src, base, &[]);
+            println!("{}", json!({"saved":PaintChoice::load(src)?.text(),"factory":factory,"fixed":fixed,"car":car}));
             return Ok(());
         }
         if action == "plate-support" {
@@ -116,8 +152,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let vi = Path::new(vi);
     let layouts = donors::all();
     let mut identifier = None;
+    let mut paint = None;
     let mut plate = None;
     let mut tune = None;
+    let mut mod_selection = None;
+    let mut wheel_choice = None;
     let mut args = extra.iter();
     while let Some(flag) = args.next() {
         if !matches!(action.as_str(), "prepare" | "rebuild") {
@@ -133,16 +172,27 @@ pub fn run(args: &[String]) -> Result<()> {
                 let raw = args.next().ok_or("Missing car identifier")?;
                 identifier = Some(identifier::Identifier::parse(raw.as_bytes())?);
             }
+            "--paint" if paint.is_none() => {
+                paint = Some(PaintChoice::parse(args.next().ok_or("Missing paint choice")?)?);
+            }
             "--plate" if plate.is_none() => {
                 let path = args.next().ok_or("Missing plate path")?;
                 let design = plate::load(Path::new(path))?.ok_or("Missing plate design")?;
                 plate = Some(plate::Change::Apply(design));
             }
             "--restore-plates" if plate.is_none() => plate = Some(plate::Change::Restore),
+            "--mods" if mod_selection.is_none() => {
+                let raw = args.next().ok_or("Missing mods selection")?;
+                mod_selection = Some(mods::parse_selection(raw.as_bytes())?);
+            }
+            "--wheels" if wheel_choice.is_none() => {
+                let raw = args.next().ok_or("Missing wheel choice")?;
+                wheel_choice = Some(wheels::parse_choice(raw)?);
+            }
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref())
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint)
 }
 #[cfg(test)]
 mod tests {
@@ -158,12 +208,12 @@ mod tests {
             (
                 "wv_sample_gta5",
                 "banshee",
-                "A26E4B50A8F20A16A0F27EE6AFCF85467996E245F99A9887919D4A91D10955C8",
+                "5008212A7609903B52E3B7719B931BEC3499EE86517330C7BF5F6943BB306242",
             ),
             (
                 "zzsample_gta5",
                 "asterope2",
-                "788D5D98A03605C049A461B2037482353A51BA56EA01C92EBBD37FDEA9E8A0EB",
+                "29DECC15C18E8B0BB3B867EAA9F5559D540CF5FA0B42D76D72C36DBAB115C2D7",
             ),
         ] {
             register(&mut doc, &vi, name, t, &layouts[t], false, false, &Default::default())?;
@@ -227,3 +277,4 @@ mod tests {
 }
 mod assemblies;
 mod rim_paint;
+mod whole_wheel;

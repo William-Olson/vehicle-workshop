@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OpenSixCore Condition="'$(OpenSixCore)' == ''">$(MSBuildThisFileDirectory)../../../OpenSix/src/OpenSix.Core/bin/Release/net10.0/OpenSix.Core.dll</OpenSixCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="OpenSix.Core" HintPath="$(OpenSixCore)" />
+  </ItemGroup>
+</Project>
