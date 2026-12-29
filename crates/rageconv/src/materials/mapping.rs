@@ -544,9 +544,7 @@ fn chrome_requires_a_dedicated_opaque_uniform_specular_swatch() {
     assert!(!chrome_swatch("polish", &map));
 }
 
-// A plain neutral metal base with a disabled dirt mask and flat normal
-// loses all shine when the shared specular sampler is unavailable. Require
-// actual uniform pixels, not a colour inferred from a filename.
+// Require actual uniform pixels, not a colour inferred from a filename.
 fn uniform_pixel(t: &ir::Texture) -> Option<[u8; 4]> {
     if !(1..=64).contains(&t.width) || !(1..=64).contains(&t.height) || t.depth > 1 { return None; }
     let rgba = crate::textures::decode::decode_rgba(t.mips.first()?, t.width as usize,
@@ -560,13 +558,25 @@ pub fn polished_hardware(s: &ir::Shader, assets: &HashMap<String, ir::Texture>) 
     let param = |key: &str| s.params.iter().find(|p| p.name.as_deref() == Some(key));
     let name = |key: &str| param(key)?.value.get("name")?.as_str().map(str::to_lowercase);
     let pixel = |key| uniform_pixel(assets.get(&name(key)?)?);
-    param("matDiffuseColor").and_then(|p| p.value.as_nd())
+    if !param("matDiffuseColor").and_then(|p| p.value.as_nd())
         .is_some_and(|v| v.as_f64_vec().starts_with(&[2., 5., 5.]))
-        && name("SpecSampler").as_deref() == Some("vehicle_generic_smallspecmap")
-        && !assets.contains_key("vehicle_generic_smallspecmap")
-        && pixel("DirtSampler") == Some([0, 0, 0, 255])
-        && matches!(pixel("BumpSampler"), Some([126..=130, 126..=130, 255, 255]))
-        && matches!(pixel("DiffuseSampler"), Some([r @ 64..=192, g, b, 255]) if r == g && g == b)
+        || name("SpecSampler").as_deref() != Some("vehicle_generic_smallspecmap")
+        || assets.contains_key("vehicle_generic_smallspecmap")
+    {
+        return false;
+    }
+    match pixel("DiffuseSampler") {
+        // GTA V chrome can use a black base with the default car dirt and
+        // shared specular map. Allow a flat normal quantized by BC compression.
+        Some([0, 0, 0, 255]) =>
+            name("DirtSampler").as_deref() == Some("vehicle_genericmud_car")
+                && matches!(pixel("BumpSampler"), Some([124..=132, 124..=132, 255, 255])),
+        // Neutral metal hardware with a disabled dirt mask.
+        Some([r @ 64..=192, g, b, 255]) if r == g && g == b =>
+            pixel("DirtSampler") == Some([0, 0, 0, 255])
+                && matches!(pixel("BumpSampler"), Some([126..=130, 126..=130, 255, 255])),
+        _ => false,
+    }
 }
 
 // Some authors use a translucent badge as the lens and a flake normal
@@ -613,6 +623,23 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
     assert!(!polished_hardware(&mesh, &assets));
     assets.insert("grey".into(), swatch([0, 0, 0, 255]));
     assert!(!polished_hardware(&mesh, &assets));
+
+    let mut ring = mesh;
+    ring.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
+    assets.insert("flat".into(), swatch([132, 125, 255, 255]));
+    assert!(polished_hardware(&ring, &assets));
+    assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
+    assert!(!polished_hardware(&ring, &assets));
+    assets.remove("vehicle_generic_smallspecmap");
+    ring.params[1] = sampler("SpecSampler", "mesh_spec");
+    assert!(!polished_hardware(&ring, &assets));
+    ring.params[1] = sampler("SpecSampler", "vehicle_generic_smallspecmap");
+    assets.get_mut("flat").unwrap().mips[0][0] = 128;
+    assert!(!polished_hardware(&ring, &assets));
+    assets.insert("flat".into(), swatch([128, 128, 255, 255]));
+    assets.get_mut("grey").unwrap().mips[0][0] = 1;
+    assert!(!polished_hardware(&ring, &assets));
+
     let lens = ir::Shader { name: Some("vehicle_badges".into()), params: vec![
         sampler("DiffuseSampler", "glass"), sampler("BumpSampler", "paint_flake")
     ], ..Default::default() };
